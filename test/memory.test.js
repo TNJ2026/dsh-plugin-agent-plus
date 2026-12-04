@@ -108,17 +108,22 @@ function turnEvents(count, { user = index => `项目 ${index} 使用 8080 端口
   ]).flat().map((event, seq) => ({ ...event, seq }))
 }
 
-async function reviewHarness(t, events, { files, changes = [], failedObservation = false, failedModel = false } = {}) {
+async function reviewHarness(t, events, {
+  files, output = () => [], failedObservation = false, failedModel = false, checkpoints = new Map(), approvalStore,
+} = {}) {
   let listener
   let cleanup
-  const checkpoints = new Map()
   const requests = []
   const proposals = []
-  const warning = Promise.withResolvers()
+  const warnings = []
+  const warningWaiters = new Map()
   const completed = new Map()
   const review = {
-    storageDomain: { open: async () => ({ table: () => ({ get: id => checkpoints.get(id),
-      put: async (id, value) => { checkpoints.set(id, value); completed.get(value.through)?.resolve() } }), close: async () => {} }) },
+    storageDomain: { open: async ({ tables }) => ({ table: () => ({ get: id => checkpoints.get(id),
+      put: async (id, value) => {
+        checkpoints.set(id, tables.sessions.valueSchema.parse(value))
+        if (!value.release) completed.get(`${id}:${value.through}`)?.resolve()
+      } }), close: async () => {} }) },
     sessionQuery: { observeSession: async () => {
       if (failedObservation) {
         failedObservation = false
@@ -127,12 +132,14 @@ async function reviewHarness(t, events, { files, changes = [], failedObservation
       return { events, inheritedEventCount: 0, [Symbol.dispose]() {} }
     } },
     llm: { async *stream(input) {
-      requests.push(JSON.parse(input.messages[0].content[0].text))
+      const request = JSON.parse(input.messages[0].content[0].text)
+      requests.push(request)
       if (failedModel) {
         failedModel = false
         throw new Error('model unavailable')
       }
-      const text = JSON.stringify(changes)
+      const result = output(request, input.model)
+      const text = typeof result === 'string' ? result : JSON.stringify(result)
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     } },
@@ -143,31 +150,42 @@ async function reviewHarness(t, events, { files, changes = [], failedObservation
       cleanup = (await effect.next()).value
       await effect.next()
     },
-    logger: { warn: (_format, error) => warning.resolve(error) },
+    logger: { warn: (format, ...args) => {
+      const message = `${format} ${args.join(' ')}`
+      warnings.push(message)
+      warningWaiters.get(warnings.length)?.resolve(message)
+    } },
   }
   let setupReview
   const ctx = { inject: (_dependencies, apply) => { setupReview = apply(review) } }
-  const approvals = { stage: async (...args) => proposals.push(args) }
+  const approvals = approvalStore ?? { stage: async (...args) => proposals.push(args), releaseReview: async () => {} }
   const input = files ?? { readField: () => ({ value: '', revision: 'rev' }), readMemory: () => ({ records: [], revision: 'rev' }) }
   installMemoryReview(ctx, input, () => true, approvals)
   await setupReview
   t.after(cleanup)
-  const session = { id: 'session', header: {}, requestHeader: () => ({ config: { provider: 'test', model: 'test' } }) }
   return {
-    notify: turn => listener(session, events[turn * 4 - 1]),
-    through(turn) {
+    notify: (turn, id = 'session') => listener({ id, header: {},
+      requestHeader: () => ({ config: { provider: 'test', model: id } }) }, events[turn * 4 - 1]),
+    through(turn, id = 'session') {
       const seq = turn * 4 - 1
-      if (checkpoints.get('session')?.through === seq) return Promise.resolve()
+      const state = checkpoints.get(id)
+      if (state?.through === seq && !state.release) return Promise.resolve()
       const completion = Promise.withResolvers()
-      completed.set(seq, completion)
+      completed.set(`${id}:${seq}`, completion)
       return completion.promise
     },
-    warning: warning.promise, checkpoints, requests, proposals,
+    warning(number = 1) {
+      if (number <= warnings.length) return Promise.resolve(warnings[number - 1])
+      const warning = Promise.withResolvers()
+      warningWaiters.set(number, warning)
+      return warning.promise
+    },
+    close: cleanup, checkpoints, requests, proposals,
   }
 }
 
 test('background review pins a verified quote to the original user message', { timeout: 3000 }, async t => {
-  const runner = await reviewHarness(t, turnEvents(10), { changes: [{ action: 'add', target: 'memory',
+  const runner = await reviewHarness(t, turnEvents(10), { output: () => [{ action: 'add', target: 'memory',
     content: '项目 9 使用 8080 端口', evidence: '项目 9 使用 8080 端口', applies_when: '仅项目 9', on_demand: true }] })
   runner.notify(1)
   runner.notify(10)
@@ -181,7 +199,7 @@ test('background review pins a verified quote to the original user message', { t
 test('review recovers the earliest live turns and drains complete batches in order after an observation failure', { timeout: 3000 }, async t => {
   const runner = await reviewHarness(t, turnEvents(22), { failedObservation: true })
   runner.notify(2)
-  assert.match(await runner.warning, /observation unavailable/)
+  assert.match(await runner.warning(), /observation unavailable/)
   assert.deepEqual(runner.checkpoints.get('session'), { through: -1, firstEnd: 7 })
   runner.notify(22)
   await runner.through(21)
@@ -195,11 +213,81 @@ test('review retries a failed model batch on the next event', { timeout: 3000 },
   const runner = await reviewHarness(t, turnEvents(11), { failedModel: true })
   runner.notify(1)
   runner.notify(10)
-  assert.match(await runner.warning, /model unavailable/)
-  assert.deepEqual(runner.checkpoints.get('session'), { through: -1 })
+  assert.match(await runner.warning(), /model unavailable/)
+  assert.deepEqual(runner.checkpoints.get('session'), { through: -1, pending: { phase: 'model', through: 39, attempts: 1 } })
   runner.notify(11)
   await runner.through(10)
   assert.deepEqual(runner.requests[0].turns, runner.requests[1].turns)
+})
+
+test('review caps a permanently broken batch across restart and continues to later batches', { timeout: 3000 }, async t => {
+  const events = turnEvents(21)
+  const output = ({ turns }, model) => model === 'session' && turns[0].user.startsWith('项目 0 ')
+    ? 'Here is the review: []' : []
+  const first = await reviewHarness(t, events, { output })
+  first.notify(1)
+  first.notify(10)
+  assert.match(await first.warning(), /invalid JSON/)
+  first.notify(11)
+  await first.warning(2)
+  assert.equal(first.checkpoints.get('session').pending.attempts, 2)
+  await first.close()
+
+  const next = await reviewHarness(t, events, { output, checkpoints: first.checkpoints })
+  next.notify(1, 'another-session')
+  next.notify(10, 'another-session')
+  await next.through(10, 'another-session')
+  assert.equal(next.checkpoints.get('session').pending.attempts, 2)
+  next.notify(21)
+  await next.through(20)
+  assert.match(await next.warning(), /跳过.*3.*invalid JSON/)
+  assert.equal(first.requests.length, 2)
+  assert.deepEqual(next.requests.map(({ turns }) => turns[0].user), [
+    '项目 0 使用 8080 端口', '项目 0 使用 8080 端口', '项目 10 使用 8080 端口',
+  ])
+  assert.deepEqual(next.checkpoints.get('session'), { through: 79 })
+})
+
+test('review salvages valid operations from mixed output and caps the number staged', { timeout: 3000 }, async t => {
+  const valid = Array.from({ length: 6 }, (_, index) => ({ action: 'add', target: 'memory', content: `有效 ${index}` }))
+  const runner = await reviewHarness(t, turnEvents(10), { output: () => [
+    { ...valid[0], content: '长'.repeat(401) }, valid[0], { ...valid[0], extra: true },
+    { ...valid[0], action: 'replace' }, ...valid.slice(1),
+  ] })
+  runner.notify(1)
+  runner.notify(10)
+  await runner.through(10)
+  assert.equal(runner.requests.length, 1)
+  assert.deepEqual(runner.proposals.map(([change]) => change), valid.slice(0, 5))
+})
+
+test('interrupted staging resumes across restart without asking the model or recreating a rejected proposal', { timeout: 3000 }, async t => {
+  const { files, approvals } = await setup(t)
+  const events = turnEvents(11)
+  const changes = ['第一条', '第二条'].map(content => ({ action: 'add', target: 'memory', content }))
+  const first = await reviewHarness(t, events, { files, output: () => changes, approvalStore: {
+    stage(...args) {
+      if (args[0].content === '第二条') throw new Error('staging interrupted')
+      return approvals.stage(...args)
+    },
+    releaseReview: approvals.releaseReview,
+  } })
+  first.notify(1)
+  first.notify(10)
+  assert.match(await first.warning(), /staging interrupted/)
+  const [item] = approvals.list()
+  assert.equal(item.request.content, '第一条')
+  assert.equal((await approvals.resolve(item.id, 'reject', new AbortController().signal)).outcome, 'rejected')
+  assert.deepEqual(approvals.list(), [])
+  await first.close()
+
+  const next = await reviewHarness(t, events, { files, checkpoints: first.checkpoints, approvalStore: approvals })
+  next.notify(11)
+  await next.through(10)
+  assert.equal(first.requests.length, 1)
+  assert.equal(next.requests.length, 0)
+  assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['第二条'])
+  assert.deepEqual(next.checkpoints.get('session'), { through: 39 })
 })
 
 test('review sees on-demand entries and truncates inputs without splitting emoji', { timeout: 3000 }, async t => {
