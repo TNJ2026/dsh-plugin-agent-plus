@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { openMemoryApprovals, reviewRetentionMs } from '../lib/memory-approvals.js'
+import { openMemoryApprovals, reviewCleanupIntervalMs, reviewRetentionMs } from '../lib/memory-approvals.js'
 import { installMemoryReview } from '../lib/memory-review.js'
 import { registerMemorySearch, registerMemoryTool } from '../lib/memory-tool.js'
 import { openTextFiles } from '../lib/text-files.js'
@@ -120,6 +120,7 @@ async function reviewHarness(t, events, {
   let listener
   let cleanup
   const requests = []
+  const observations = []
   const proposals = []
   const warnings = []
   const warningWaiters = new Map()
@@ -130,7 +131,8 @@ async function reviewHarness(t, events, {
         checkpoints.set(id, tables.sessions.valueSchema.parse(value))
         if (!value.release) completed.get(`${id}:${value.through}`)?.resolve()
       } }), close: async () => {} }) },
-    sessionQuery: { observeSession: async () => {
+    sessionQuery: { observeSession: async id => {
+      observations.push(id)
       if (failedObservation) {
         failedObservation = false
         throw new Error('observation unavailable')
@@ -186,7 +188,7 @@ async function reviewHarness(t, events, {
       warningWaiters.set(number, warning)
       return warning.promise
     },
-    close: cleanup, checkpoints, requests, proposals,
+    close: cleanup, checkpoints, requests, observations, proposals,
   }
 }
 
@@ -267,7 +269,7 @@ test('review salvages valid operations from mixed output and caps the number sta
   assert.deepEqual(runner.proposals.map(([change]) => change), valid.slice(0, 5))
 })
 
-test('interrupted staging resumes across restart without asking the model or recreating a rejected proposal', { timeout: 3000 }, async t => {
+test('startup resumes staging without a new turn, reading history, or recreating a rejected proposal', { timeout: 3000 }, async t => {
   const { files, approvals } = await setup(t)
   const events = turnEvents(11)
   const changes = ['第一条', '第二条'].map(content => ({ action: 'add', target: 'memory', content }))
@@ -287,13 +289,43 @@ test('interrupted staging resumes across restart without asking the model or rec
   assert.deepEqual(approvals.list(), [])
   await first.close()
 
-  const next = await reviewHarness(t, events, { files, checkpoints: first.checkpoints, approvalStore: approvals })
-  next.notify(11)
+  const next = await reviewHarness(t, [], { files, checkpoints: first.checkpoints, approvalStore: approvals })
   await next.through(10)
   assert.equal(first.requests.length, 1)
   assert.equal(next.requests.length, 0)
+  assert.deepEqual(next.observations, [])
   assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['第二条'])
   assert.deepEqual(next.checkpoints.get('session'), { through: 39 })
+})
+
+test('hourly scan retries idle staging after a transient failure and leaves model work alone', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const id = randomUUID()
+  const change = { action: 'add', target: 'memory', content: '待续办' }
+  const staging = { through: -1, pending: {
+    phase: 'staging', through: 39, attempts: 0, expiresAt: Date.now() + reviewRetentionMs,
+    revisions: { memory: 'old', user: 'old' }, operations: [{ id, change }],
+  } }
+  const model = { through: -1, pending: { phase: 'model', through: 39, attempts: 1 } }
+  const checkpoints = new Map([['session', staging], ['needs-model', model]])
+  const staged = []
+  const runner = await reviewHarness(t, [], { checkpoints, approvalStore: {
+    stage: async (...args) => {
+      staged.push(args[5].id)
+      if (staged.length === 1) throw new Error('queue temporarily unavailable')
+    },
+    releaseReview: async () => {},
+  } })
+  assert.match(await runner.warning(), /queue temporarily unavailable/)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(reviewCleanupIntervalMs - 1)
+  assert.deepEqual(staged, [id])
+  t.mock.timers.tick(1)
+  await runner.through(10)
+  assert.deepEqual(staged, [id, id])
+  assert.deepEqual(runner.observations, [])
+  assert.deepEqual(runner.requests, [])
+  assert.deepEqual(checkpoints.get('needs-model'), model)
 })
 
 test('normal shutdown restores the attempt reserved for an interrupted model call', { timeout: 3000 }, async t => {
@@ -400,8 +432,7 @@ test('delayed staging revalidates additions and only replaces entries that still
   assert.equal(files.save('memory', memory.value.replace('已经过时的旧条目', '已经过时且被手动更正'), memory.revision), true)
   await first.close()
 
-  const next = await reviewHarness(t, events, { files, checkpoints: first.checkpoints, approvalStore: approvals })
-  next.notify(11)
+  const next = await reviewHarness(t, [], { files, checkpoints: first.checkpoints, approvalStore: approvals })
   await next.through(10)
   assert.equal(next.requests.length, 0)
   assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['可以续办的新增', '可以续办的替换'])
