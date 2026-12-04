@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { openMemoryApprovals } from '../lib/memory-approvals.js'
+import { openMemoryApprovals, reviewRetentionMs } from '../lib/memory-approvals.js'
 import { installMemoryReview } from '../lib/memory-review.js'
 import { registerMemorySearch, registerMemoryTool } from '../lib/memory-tool.js'
 import { openTextFiles } from '../lib/text-files.js'
@@ -13,17 +14,22 @@ async function setup(t, memory = '已有记忆') {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const files = openTextFiles(dir, Object.fromEntries(Object.entries({ memory, user: '已有偏好', soul: '现有设定' })
     .map(([field, value]) => [field, { get: () => value }])))
-  const records = new Map()
+  const stores = new Map()
   const storageDomain = { open: async ({ tables }) => ({
-    table: () => ({
-      get: id => records.get(id),
-      entries: () => records.entries(),
-      put: async (id, record) => records.set(id, tables.proposals.valueSchema.parse(record)),
-      delete: async id => records.delete(id),
-    }),
+    table: name => {
+      if (!stores.has(name)) stores.set(name, new Map())
+      const records = stores.get(name)
+      return {
+        get: id => records.get(id), entries: () => records.entries(),
+        put: async (id, record) => records.set(id, tables[name].valueSchema.parse(record)),
+        delete: async id => records.delete(id),
+      }
+    },
     close: async () => {},
   }) }
-  const approvals = await openMemoryApprovals({ profileContext: { dir }, storageDomain }, files)
+  const reopen = () => openMemoryApprovals({ profileContext: { dir }, storageDomain }, files)
+  const approvals = await reopen()
+  t.after(() => approvals.close())
   const signal = new AbortController().signal
   const tools = new Map()
   const ctx = { tools: { register: tool => tools.set(tool.name, tool) } }
@@ -42,7 +48,7 @@ async function setup(t, memory = '已有记忆') {
     approve: ({ approvalId }) => approvals.resolve(approvalId, 'approve', signal),
     propose: args => execute('memory', { target: 'memory', ...args }),
     search: async query => (await execute('memory_search', { query })).results,
-    execute,
+    execute, reopen, stores,
   }
 }
 
@@ -119,7 +125,7 @@ async function reviewHarness(t, events, {
   const warningWaiters = new Map()
   const completed = new Map()
   const review = {
-    storageDomain: { open: async ({ tables }) => ({ table: () => ({ get: id => checkpoints.get(id),
+    storageDomain: { open: async ({ tables }) => ({ table: () => ({ get: id => checkpoints.get(id), entries: () => checkpoints.entries(),
       put: async (id, value) => {
         checkpoints.set(id, tables.sessions.valueSchema.parse(value))
         if (!value.release) completed.get(`${id}:${value.through}`)?.resolve()
@@ -138,7 +144,7 @@ async function reviewHarness(t, events, {
         failedModel = false
         throw new Error('model unavailable')
       }
-      const result = output(request, input.model)
+      const result = await output(request, input.model, input.signal)
       const text = typeof result === 'string' ? result : JSON.stringify(result)
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }
       yield { type: 'finish', reason: { kind: 'stop' } }
@@ -288,6 +294,118 @@ test('interrupted staging resumes across restart without asking the model or rec
   assert.equal(next.requests.length, 0)
   assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['第二条'])
   assert.deepEqual(next.checkpoints.get('session'), { through: 39 })
+})
+
+test('normal shutdown restores the attempt reserved for an interrupted model call', { timeout: 3000 }, async t => {
+  const events = turnEvents(11)
+  const started = Promise.withResolvers()
+  const first = await reviewHarness(t, events, { output: async (_request, _model, signal) => {
+    started.resolve()
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    signal.throwIfAborted()
+  } })
+  first.notify(1)
+  first.notify(10)
+  await started.promise
+  await first.close()
+  assert.deepEqual(first.checkpoints.get('session').pending, { phase: 'model', through: 39, attempts: 0 })
+
+  const next = await reviewHarness(t, events, { checkpoints: first.checkpoints })
+  next.notify(11)
+  await next.through(10)
+  assert.equal(next.requests.length, 1)
+})
+
+test('expired review receipts are cleaned without removing outstanding approvals or recreating old operations', async t => {
+  const { files, approvals, reopen, stores } = await setup(t)
+  const now = Date.now()
+  const signal = new AbortController().signal
+  const first = { id: randomUUID(), expiresAt: now + reviewRetentionMs }
+  const second = { id: randomUUID(), expiresAt: first.expiresAt }
+  const change = { action: 'add', target: 'memory', content: '第一条' }
+  const revision = files.readMemory().revision
+  await approvals.stage(change, 'review', signal, revision, undefined, first)
+  await approvals.stage({ ...change, content: '第二条' }, 'review', signal, revision, undefined, second)
+  await approvals.resolve(first.id, 'reject', signal)
+  assert.equal(stores.get('operations').size, 2)
+  assert.deepEqual(Object.keys(stores.get('proposals').get(second.id)).sort(), ['createdAt', 'request', 'source'])
+  await approvals.close()
+
+  t.mock.method(Date, 'now', () => first.expiresAt)
+  const reopened = await reopen()
+  t.after(() => reopened.close())
+  assert.equal(stores.get('operations').size, 0)
+  assert.deepEqual(reopened.list().map(item => item.id), [second.id])
+  assert.equal((await reopened.stage(change, 'review', signal, revision, undefined, first)).success, false)
+  await reopened.resolve(second.id, 'reject', signal)
+  assert.equal(stores.get('proposals').size, 0)
+  assert.equal(stores.get('operations').size, 0)
+})
+
+test('startup drops an expired staging checkpoint for an idle session without calling the model', { timeout: 3000 }, async t => {
+  const id = randomUUID()
+  const checkpoint = { through: -1, pending: {
+    phase: 'staging', through: 39, attempts: 1, expiresAt: Date.now() - 1,
+    revisions: { memory: 'old', user: 'old' },
+    operations: [{ id, change: { action: 'add', target: 'memory', content: '已过期' } }],
+  } }
+  const released = []
+  const runner = await reviewHarness(t, [], { checkpoints: new Map([['session', checkpoint]]), approvalStore: {
+    stage: () => assert.fail('expired suggestions must not be staged'),
+    releaseReview: async ids => released.push(...ids),
+  } })
+  await runner.through(10)
+  assert.deepEqual(runner.checkpoints.get('session'), { through: 39 })
+  assert.deepEqual(released, [id])
+  assert.equal(runner.requests.length, 0)
+})
+
+test('interim approval markers migrate out of the original approval domain on startup', async t => {
+  const { approvals, reopen, stores } = await setup(t)
+  await approvals.close()
+  const original = { source: 'review', createdAt: Date.now(), request: { action: 'add', target: 'memory', content: '待审批' } }
+  const active = randomUUID()
+  const handled = randomUUID()
+  stores.get('proposals').set(active, { ...original, reviewOperation: true })
+  stores.get('proposals').set(handled, { resolvedReview: true })
+  const reopened = await reopen()
+  t.after(() => reopened.close())
+  assert.deepEqual([...stores.get('proposals')], [[active, original]])
+  assert.equal(stores.get('operations').get(active).handled, false)
+  assert.equal(stores.get('operations').get(handled).handled, true)
+})
+
+test('delayed staging revalidates additions and only replaces entries that still match the reviewed snapshot', { timeout: 3000 }, async t => {
+  const { files, approvals, approve } = await setup(t, '仍然适用的旧条目\n§\n已经过时的旧条目')
+  const events = turnEvents(11)
+  const output = () => [
+    { action: 'add', target: 'memory', content: '先批准的提议' },
+    { action: 'add', target: 'memory', content: '可以续办的新增' },
+    { action: 'replace', target: 'memory', old_text: '仍然适用', content: '可以续办的替换' },
+    { action: 'replace', target: 'memory', old_text: '已经过时', content: '需要跳过的替换' },
+  ]
+  const first = await reviewHarness(t, events, { files, output, approvalStore: {
+    stage(...args) {
+      if (args[0].content !== '先批准的提议') throw new Error('staging interrupted')
+      return approvals.stage(...args)
+    },
+    releaseReview: approvals.releaseReview,
+  } })
+  first.notify(1)
+  first.notify(10)
+  await first.warning()
+  const [item] = approvals.list()
+  assert.equal((await approve({ approvalId: item.id })).outcome, 'approved')
+  const memory = files.readField('memory')
+  assert.equal(files.save('memory', memory.value.replace('已经过时的旧条目', '已经过时且被手动更正'), memory.revision), true)
+  await first.close()
+
+  const next = await reviewHarness(t, events, { files, checkpoints: first.checkpoints, approvalStore: approvals })
+  next.notify(11)
+  await next.through(10)
+  assert.equal(next.requests.length, 0)
+  assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['可以续办的新增', '可以续办的替换'])
+  assert.match(await next.warning(), /source file changed/)
 })
 
 test('review sees on-demand entries and truncates inputs without splitting emoji', { timeout: 3000 }, async t => {
