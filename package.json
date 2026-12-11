@@ -1,6 +1,6 @@
 {
   "name": "dsh-personal-context",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "Edit Memory, Soul, and User and pin personal context per DeepSeek Harness conversation.",
   "type": "module",
   "main": "./lib/index.js",

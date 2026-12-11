@@ -35,14 +35,18 @@ function root(current = agent(), overrides) {
 const search = (instance, args, caller = instance.agent) => instance.get(TOOL_SEARCH_NAME, caller).execute(args, { agent: caller })
 
 test('search terms split identifiers, camelCase, and CJK prose and drop function words', () => {
-  assert.deepEqual(searchTerms('github_create-issue'), ['github', 'create', 'issue'])
-  assert.deepEqual(searchTerms('sendSlackMessage'), ['send', 'slack', 'message'])
+  assert.deepEqual(searchTerms('github_create-issue'), ['github', 'creat', 'issu'])
+  assert.deepEqual(searchTerms('sendSlackMessage'), ['send', 'slack', 'messag'])
+  assert.deepEqual(searchTerms('meetings meeting scheduling schedule created'), ['meet', 'meet', 'schedul', 'schedul', 'creat'])
+  assert.deepEqual(searchTerms('entries pass news api'), ['entry', 'pass', 'new', 'api'])
   assert.ok(searchTerms('运行只读 SQL').includes('sql'))
   assert.deepEqual(searchTerms('Use the tool for a task'), ['tool', 'task'])
 })
 
 test('ranking uses names, descriptions, and parameters and puts an exact name first', () => {
   assert.equal(names(rankTools(FIXTURES, 'schedule meetings'))[0], 'mcp__calendar__evt_create')
+  assert.equal(names(rankTools(FIXTURES, 'schedule a meeting'))[0], 'mcp__calendar__evt_create')
+  assert.equal(names(rankTools(FIXTURES, 'posting messages'))[0], 'mcp__slack__send_message')
   assert.deepEqual(names(rankTools(FIXTURES, 'channel')), ['mcp__slack__send_message'])
   assert.equal(names(rankTools(FIXTURES, 'mcp__db__query'))[0], 'mcp__db__query')
   assert.deepEqual(rankTools(FIXTURES, 'unrelated words'), [])

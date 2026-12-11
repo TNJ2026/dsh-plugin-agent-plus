@@ -140,6 +140,7 @@
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-office
             name: '@deepseek-ai/dsh-tool-office'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(ctx.get('profileContext')?.installAnchor ?? baseUrl).resolve('@deepseek-ai/dsh-tool-office'); return false; } catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; return true; } })()"
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: !!js "!ctx.get('profileContext')"
