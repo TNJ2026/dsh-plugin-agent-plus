@@ -8,7 +8,7 @@ import { SkillWriteError, readSkill, skillMarkdown } from '../lib/skill-files.js
 import { openSkillProposals, skillProposalKey } from '../lib/skill-proposals.js'
 import { installSkillReview, skillReviewDefaults, skillTurns } from '../lib/skill-review.js'
 
-function memoryStorage() {
+function memoryStorage(beforeDelete) {
   const stores = new Map()
   return { open: async ({ name, tables }) => ({
     table: table => {
@@ -18,7 +18,10 @@ function memoryStorage() {
       return {
         get: id => records.get(id), entries: () => records.entries(),
         put: async (id, record) => records.set(id, tables[table].valueSchema.parse(record)),
-        delete: async id => records.delete(id),
+        delete: async id => {
+          await beforeDelete?.(table, id)
+          return records.delete(id)
+        },
       }
     },
     close: async () => {},
@@ -48,14 +51,14 @@ const deploySkill = {
   body: '## 步骤\n\n1. 构建\n2. 部署\n3. 检查 /health', reason: '多步部署流程已验证成功。', evidence: '帮我部署',
 }
 
-async function harness(t, events, { output = () => deploySkill, settings = {}, catalog = [], failModel = 0 } = {}) {
+async function harness(t, events, { output = () => deploySkill, settings = {}, catalog = [], failModel = 0, beforeDelete } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'skill-review-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const workspace = join(dir, 'repo')
   mkdirSync(join(workspace, '.git'), { recursive: true })
   mkdirSync(join(workspace, 'src'))
   const personalDir = join(dir, 'personal-skills')
-  const storageDomain = memoryStorage()
+  const storageDomain = memoryStorage(beforeDelete)
   const context = { profileContext: { dir }, storageDomain }
   const metrics = await openReviewMetrics(context, 'skill')
   const proposals = await openSkillProposals(context, metrics, personalDir)
@@ -183,7 +186,12 @@ test('updates target the existing editable skill and conflict when it changed', 
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'deploy-web', 'SKILL.md')
   mkdirSync(join(dir, 'deploy-web'))
-  writeFileSync(path, 'old skill\n')
+  const before = [
+    '---', 'name: deploy-web', 'description: |-',
+    '  旧描述', 'disable-model-invocation: true', 'user-invocable: false', 'metadata:',
+    '  owner: ops', '---', '', 'Old steps', '',
+  ].join('\n')
+  writeFileSync(path, before)
   const catalog = [
     { name: 'deploy-web', description: '旧描述', source: 'project-dsh', path },
     { name: 'bundled-tool', description: '自带', source: 'bundled', path: join(dir, 'bundled.md') },
@@ -201,7 +209,7 @@ test('updates target the existing editable skill and conflict when it changed', 
   assert.deepEqual(runner.requests[0].payload.existingSkills.map(skill => skill.editable), [true, false])
   const [update] = runner.proposals.list()
   assert.equal(update.paths.update, path)
-  assert.equal(update.target.before, 'old skill\n')
+  assert.equal(update.target.before, before)
 
   await runner.end(2)
   await runner.end(3)
@@ -210,9 +218,65 @@ test('updates target the existing editable skill and conflict when it changed', 
 
   writeFileSync(path, 'edited by hand\n')
   assert.equal((await runner.decide(update.id, 'approve')).status, 409)
-  writeFileSync(path, 'old skill\n')
+  writeFileSync(path, before)
   assert.equal((await runner.decide(update.id, 'approve')).outcome, 'approved')
-  assert.match(readFileSync(path, 'utf8'), /name: deploy-web/)
+  const written = readFileSync(path, 'utf8')
+  assert.equal(written, update.preview)
+  assert.match(written, /disable-model-invocation: true\nuser-invocable: false\nmetadata:\n  owner: ops/)
+  assert.match(written, /部署 Web 服务/)
+  assert.match(written, /检查 \/health/)
+})
+
+test('a failed approval cleanup can only finish the previously approved write', async t => {
+  let fail = true
+  const runner = await harness(t, turnEvents([{ tools: 5 }]), {
+    beforeDelete(table) {
+      if (table === 'proposals' && fail) {
+        fail = false
+        throw new Error('approval deletion failed')
+      }
+    },
+  })
+  await runner.end(1)
+  const [{ id, paths, preview }] = runner.proposals.list()
+  await assert.rejects(runner.decide(id, 'approve', 'project'), /approval deletion failed/)
+  assert.equal(readFileSync(paths.project, 'utf8'), preview)
+  assert.equal(runner.proposals.list()[0].approvalPath, paths.project)
+  assert.deepEqual(await runner.decide(id, 'approve', 'personal'), { outcome: 'approved', path: paths.project })
+  assert.equal(readSkill(paths.personal), undefined)
+  assert.deepEqual(runner.proposals.list(), [])
+})
+
+test('a skipped turn in a backlog does not reset the following turn’s retries', async t => {
+  const runner = await harness(t, turnEvents([{ tools: 5 }, { tools: 0 }, { tools: 5 }]), {
+    settings: { dailyRequestLimit: 10 },
+    output(payload) {
+      if (payload.turn.steps.length && runner.requests.length > 1) throw new Error('model unavailable')
+      return null
+    },
+  })
+  await runner.end(1)
+  for (let attempt = 0; attempt < 4; attempt++) await runner.end(3, { settles: false })
+  assert.equal(runner.requests.length, 4)
+  assert.match(runner.warnings.at(-1), /跳过/)
+})
+
+test('a 4 KiB input budget fits a large catalog and still checks omitted names', async t => {
+  const catalog = Array.from({ length: 50 }, (_, index) => ({
+    name: 'existing-' + index, description: '这是已有技能的详细说明。'.repeat(25), source: 'runtime',
+  }))
+  const runner = await harness(t, turnEvents([{ tools: 5 }]), {
+    catalog, settings: { maxInputBytes: 4096 },
+    output: () => ({ ...deploySkill, name: 'existing-49' }),
+  })
+  await runner.end(1)
+  const [request] = runner.requests
+  assert.ok(Buffer.byteLength(request.system) + Buffer.byteLength(request.messages[0].content[0].text) <= 4096)
+  assert.equal(request.payload.turn.steps.length, 5)
+  assert.ok(request.payload.existingSkills.length > 0)
+  assert.ok(request.payload.existingSkills.every(skill => skill.name !== 'existing-49'))
+  assert.equal(runner.metrics.summary(true, 4).proposals.duplicate, 1)
+  assert.deepEqual(runner.proposals.list(), [])
 })
 
 test('a failed model call retries on the next turn and the daily budget defers later turns', async t => {

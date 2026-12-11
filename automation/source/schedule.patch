@@ -445,7 +445,7 @@ index 37c3f32bcc..f960be130d 100644
    en: 8b1054fdd0809243
    zh: 3170f90d3339cd8c
 diff --git a/docs/subsystems/schedule.md b/docs/subsystems/schedule.md
-index 24fd59567e..642b23b4df 100644
+index 24fd59567e..be46bd1c94 100644
 --- a/docs/subsystems/schedule.md
 +++ b/docs/subsystems/schedule.md
 @@ -102,7 +102,7 @@ All callers use the same `ScheduleCreateRequest`, `ScheduleCatalogEntry`, `Sched
@@ -534,8 +534,21 @@ index 24fd59567e..642b23b4df 100644
  
  /**
   * Deliver one task now without consuming or moving its scheduled occurrence; an archived destination Session rejects
+@@ -257,10 +279,8 @@ async history(request: ScheduleDeliveryHistoryRequest): Promise<ScheduleDelivery
+  * Ended tasks never schedule another delivery, so the removal changes no pending
+  * target and no timer is recomputed. Rows are enumerated and removed in one FIFO
+  * slot, so a delivery ordered behind this call ends its task after the
+- * enumeration rather than during it. The batch is one domain write: a normal
+- * failure rejects with every listed row still stored, while a backend
+- * `unknown-state` failure may have removed rows and quarantines the Host
+- * domain, so later schedule operations reject until the domain is reopened.
++ * enumeration rather than during it. Each task store commits its own batch.
++ * If script deletion fails after reminder deletion, the reminder deletion remains committed.
+  * A successful nonempty batch emits `schedule/changed` without Agent notices.
+  * A rejected batch announces `schedule/changed` because it does not establish
+  * which rows landed, and clients then re-read the catalog.
 diff --git a/docs/subsystems/schedule.zh.md b/docs/subsystems/schedule.zh.md
-index 04db7e1f6f..591dcf7dde 100644
+index 04db7e1f6f..4046e97f0e 100644
 --- a/docs/subsystems/schedule.zh.md
 +++ b/docs/subsystems/schedule.zh.md
 @@ -102,7 +102,7 @@ RRULE 接受有界的 RFC 5545 子集，以共享的 [`rrule.ts` 解析器](../.
@@ -624,6 +637,19 @@ index 04db7e1f6f..591dcf7dde 100644
  
  /**
   * Deliver one task now without consuming or moving its scheduled occurrence; an archived destination Session rejects
+@@ -257,10 +279,8 @@ async history(request: ScheduleDeliveryHistoryRequest): Promise<ScheduleDelivery
+  * Ended tasks never schedule another delivery, so the removal changes no pending
+  * target and no timer is recomputed. Rows are enumerated and removed in one FIFO
+  * slot, so a delivery ordered behind this call ends its task after the
+- * enumeration rather than during it. The batch is one domain write: a normal
+- * failure rejects with every listed row still stored, while a backend
+- * `unknown-state` failure may have removed rows and quarantines the Host
+- * domain, so later schedule operations reject until the domain is reopened.
++ * enumeration rather than during it. Each task store commits its own batch.
++ * If script deletion fails after reminder deletion, the reminder deletion remains committed.
+  * A successful nonempty batch emits `schedule/changed` without Agent notices.
+  * A rejected batch announces `schedule/changed` because it does not establish
+  * which rows landed, and clients then re-read the catalog.
 diff --git a/docs/user/guide/schedule.i18n.yaml b/docs/user/guide/schedule.i18n.yaml
 index d3008b6662..b4f9a60f05 100644
 --- a/docs/user/guide/schedule.i18n.yaml
@@ -2454,7 +2480,7 @@ index c5e798d287..dde7370c3c 100644
   * Render one recurring reminder batch in the supplied order.
   * @param reminders - Complete admitted batch with one latest occurrence per record.
 diff --git a/packages/schedule/schedule/src/index.ts b/packages/schedule/schedule/src/index.ts
-index 03bf24a87e..1a28eb8c29 100644
+index 03bf24a87e..1fe966482a 100644
 --- a/packages/schedule/schedule/src/index.ts
 +++ b/packages/schedule/schedule/src/index.ts
 @@ -16,9 +16,14 @@ import { brandString } from '@deepseek-ai/dsh-brand'
@@ -2468,7 +2494,7 @@ index 03bf24a87e..1a28eb8c29 100644
  import { ScheduleRuntime, type ScheduleRuntimeLimits } from './runtime.ts'
 -import { scheduleDomain, scheduleTaskSchema, type ScheduleTask } from './storage.ts'
 -import { deliveryHistoryPage } from './delivery-history.ts'
-+import { scheduleDomain, schedulePublicationDomain, scheduleTaskSchema, type ScheduleTask, type StoredSchedulePublication } from './storage.ts'
++import { openScheduleTasks, schedulePublicationDomain, scheduleTaskSchema, type ScheduleTask, type StoredSchedulePublication } from './storage.ts'
 +import { deliveryHistoryPage, scriptHistoryPage } from './delivery-history.ts'
 +import { ScheduleScripts, type ScheduleScriptConfig } from './scripts.ts'
  import { createScheduleRecord, updateScheduleRecord } from './update.ts'
@@ -2500,9 +2526,14 @@ index 03bf24a87e..1a28eb8c29 100644
    /**
     * Delivery-history window retained per task, in days; omission defaults to 30.
     * Pruning happens when an acknowledgment is appended, and `lastDelivery` is always retained.
-@@ -162,7 +171,8 @@ function throwRemoteScheduleInput(error: unknown): never {
- function activeSessionTasks(domain: Domain<typeof scheduleDomain>, sessionId: SessionId): ScheduleTask[] {
-   return [...domain.table('tasks').entries()]
+@@ -159,10 +168,11 @@ function throwRemoteScheduleInput(error: unknown): never {
+ }
+
+ /** Active tasks that deliver to one existing Session. */
+-function activeSessionTasks(domain: Domain<typeof scheduleDomain>, sessionId: SessionId): ScheduleTask[] {
+-  return [...domain.table('tasks').entries()]
++function activeSessionTasks(tasks: Awaited<ReturnType<typeof openScheduleTasks>>, sessionId: SessionId): ScheduleTask[] {
++  return tasks.entries()
      .map(([, task]) => task)
 -    .filter(task => task.status === 'active' && task.target.kind !== 'new' && task.target.sessionId === sessionId)
 +    .filter(task => task.status === 'active' && (task.target.kind === 'session' || task.target.kind === 'new_once')
@@ -2538,7 +2569,12 @@ index 03bf24a87e..1a28eb8c29 100644
      deliveryHistoryDays: z.number().step(1).min(1).max(3650).default(DEFAULT_DELIVERY_HISTORY_DAYS),
      deliveryHistoryRecords: z.number().step(1).min(1).max(10_000).default(DEFAULT_DELIVERY_HISTORY_RECORDS),
      newSessionIntervalSeconds: z.number().step(1).min(MIN_EVERY_INTERVAL_SECONDS).max(604_800)
-@@ -243,6 +261,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -239,10 +257,11 @@ export class ScheduleService extends TypertRemoteService {
+
+   /** Resolved retention and admission limits shared with the runtime that appends acknowledgments. */
+   private readonly limits: ScheduleRuntimeLimits
+-  private readonly ready: Promise<Domain<typeof scheduleDomain>>
++  private readonly ready: ReturnType<typeof openScheduleTasks>
    private readonly initialized: PromiseLike<unknown>
    private chain: Promise<unknown> = Promise.resolve()
    private notifications: Promise<void> = Promise.resolve()
@@ -2563,7 +2599,7 @@ index 03bf24a87e..1a28eb8c29 100644
 +    this.scripts = new ScheduleScripts(ctx, config.scripts ?? [])
 +    this.publications = new SchedulePublications({
 +      read: async id => ({
-+        task: (await this.getDomain()).table('tasks').get(id),
++        task: (await this.getTasks()).get(id),
 +        publications: this.publicationTable().get(id) ?? [],
 +      }),
 +      save: (request, next, previous) => this.savePublication(request, next, previous),
@@ -2580,9 +2616,32 @@ index 03bf24a87e..1a28eb8c29 100644
      const controllerChild = this.controllerChild = ctx.inject(['sessionController'], (webCtx) => {
        webCtx.effect(() => {
          const controller = webCtx.sessionController
-@@ -299,10 +338,15 @@ export class ScheduleService extends TypertRemoteService {
+@@ -278,33 +317,21 @@ export class ScheduleService extends TypertRemoteService {
+       },
+       newSessionIntervalMs: (config.newSessionIntervalSeconds ?? DEFAULT_NEW_SESSION_INTERVAL_SECONDS) * 1_000,
+     }
+-    this.ready = ctx.storageDomain.open(scheduleDomain).then(async (domain) => {
+-      try {
+-        for (const [key, task] of domain.table('tasks').entries()) {
+-          if (key !== task.record.id) {
+-            throw new Error(`schedule: stored task key "${key}" differs from record id "${task.record.id}"`)
+-          }
+-        }
+-      } catch (error: unknown) {
+-        // The open failure is the actionable error; a rejecting close must not replace it.
+-        try {
+-          await domain.close()
+-        } catch (closeError: unknown) {
+-          ctx.logger.warn(`schedule: closing the domain after an open failure failed: ${String(closeError)}`)
+-        }
+-        throw error
+-      }
+-      return domain
+-    })
++    this.ready = openScheduleTasks(ctx)
      this.initialized = ctx.effect(async () => {
-       const domain = await this.ready
+-      const domain = await this.ready
++      const tasks = await this.ready
        const cleanup = async () => {
 +        await this.publications.dispose()
 +        await this.runtime?.drainScripts()
@@ -2594,12 +2653,18 @@ index 03bf24a87e..1a28eb8c29 100644
 +          ctx.logger.warn(`schedule: closing outbound result storage failed: ${String(error)}`)
 +        })
          try {
-           await domain.close()
+-          await domain.close()
++          await tasks.close()
          } catch (error: unknown) {
-@@ -319,12 +363,33 @@ export class ScheduleService extends TypertRemoteService {
+           // A rejected close must not skip the transferred child after its consumers have drained.
+           await rethrowAfterCleanup(error, () => controllerChild.dispose())
+@@ -317,14 +344,34 @@ export class ScheduleService extends TypertRemoteService {
+         })
+       } catch (error: unknown) {
          this.stopping = true
-         await rethrowAfterCleanup(error, () => domain.close())
-       }
+-        await rethrowAfterCleanup(error, () => domain.close())
++        await rethrowAfterCleanup(error, () => tasks.close())
++      }
 +      const runs = this.runs = await ctx.sessionProjections.register(scheduleRunProjection)
 +      const latestRuns = new WeakMap<Agent['session'], ReturnType<typeof scheduleRunProjection.init>['runs']>()
 +      ctx.on('session/event', (session, event) => {
@@ -2610,7 +2675,6 @@ index 03bf24a87e..1a28eb8c29 100644
 +        latestRuns.set(session, current)
 +        if (Object.keys(current).length > 0) this.emitChanged()
 +      })
-       const tasks = domain.table('tasks')
 +      this.publicationStorage = await ctx.storageDomain.open(schedulePublicationDomain)
 +      for (const id of this.publicationTable().keys()) await this.prunePublications(id, tasks.get(id))
 +      for (const [id, task] of tasks.entries()) {
@@ -2620,17 +2684,20 @@ index 03bf24a87e..1a28eb8c29 100644
 +          ? { ...run, execution: { status: 'interrupted' as const } }
 +          : run)
 +        await tasks.put(id, { ...task, scriptHistory: { ...history, records } })
-+      }
+       }
+-      const tasks = domain.table('tasks')
        const runtime = this.runtime = new ScheduleRuntime(ctx,
-         () => [...tasks.entries()].map(([, task]) => task),
+-        () => [...tasks.entries()].map(([, task]) => task),
++        () => tasks.entries().map(([, task]) => task),
          work => this.serialize(work),
          async (task) => {
-           await tasks.put(task.record.id, scheduleTaskSchema.parse(task))
+-          await tasks.put(task.record.id, scheduleTaskSchema.parse(task))
++          await tasks.put(task.record.id, task)
 +          await this.prunePublications(task.record.id, task)
            this.emitChanged()
          },
          () => { this.emitChanged() },
-@@ -336,7 +401,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -336,7 +383,7 @@ export class ScheduleService extends TypertRemoteService {
            if ('error' in resolved) throw resolved.error
            return resolved.agent
          },
@@ -2639,7 +2706,16 @@ index 03bf24a87e..1a28eb8c29 100644
        runtime.requestDrive()
        // The composite effect owns resource teardown; this effect only joins initialization.
        return () => undefined
-@@ -389,11 +454,12 @@ export class ScheduleService extends TypertRemoteService {
+@@ -347,7 +394,7 @@ export class ScheduleService extends TypertRemoteService {
+     // rows instead of letting them deliver into a closed Session.
+     ctx.effect(() => {
+       const activity = ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
+-        const active = activeSessionTasks(await this.getDomain(), sessionId)
++        const active = activeSessionTasks(await this.getTasks(), sessionId)
+         const rest = await next()
+         if (active.length === 0) return rest
+         const own: SessionActivity = {
+@@ -389,11 +436,12 @@ export class ScheduleService extends TypertRemoteService {
    }
  
    /** Read effective delivery limits without loading or activating a task.
@@ -2655,7 +2731,7 @@ index 03bf24a87e..1a28eb8c29 100644
    }
  
    /**
-@@ -429,6 +495,9 @@ export class ScheduleService extends TypertRemoteService {
+@@ -429,9 +477,12 @@ export class ScheduleService extends TypertRemoteService {
      const id = brandString<ScheduleId>(`schedule-${randomUUID()}`)
      const now = Date.now()
      const record = createScheduleRecord(id, request.title, request.prompt, request.timing, now)
@@ -2664,8 +2740,21 @@ index 03bf24a87e..1a28eb8c29 100644
 +    }
      const target = await this.resolveTarget(request.target ?? { kind: 'new_once' }, signal)
      return this.serialize(async () => {
-       const domain = await this.getDomain()
-@@ -452,11 +521,17 @@ export class ScheduleService extends TypertRemoteService {
+-      const domain = await this.getDomain()
++      const tasks = await this.getTasks()
+       signal?.throwIfAborted()
+       await this.validateTarget(target, signal)
+       signal?.throwIfAborted()
+@@ -441,7 +492,7 @@ export class ScheduleService extends TypertRemoteService {
+         createdAt, updatedAt: createdAt,
+         deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
+       })
+-      await domain.table('tasks').put(id, task)
++      await tasks.put(id, task)
+       this.emitChanged()
+       this.runtime?.requestDrive()
+       this.queueNotification(task, actorSessionId, 'created')
+@@ -452,11 +503,17 @@ export class ScheduleService extends TypertRemoteService {
    /**
     * Read one page of Host tasks without activating target Sessions.
     * @param request - Optional activity filter, page size, and offset.
@@ -2684,7 +2773,7 @@ index 03bf24a87e..1a28eb8c29 100644
        .filter(entry => request.active === undefined || (entry.status === 'active') === request.active)
      const page = items.slice(offset, offset + limit)
      return { items: page, shown: page.length, total: items.length, limit, offset }
-@@ -470,7 +545,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -470,7 +527,7 @@ export class ScheduleService extends TypertRemoteService {
    @Remote('list')
    async remoteList(request: ScheduleListRequest): Promise<ScheduleListResult> {
      try {
@@ -2693,12 +2782,13 @@ index 03bf24a87e..1a28eb8c29 100644
      } catch (error: unknown) {
        throwRemoteScheduleInput(error)
      }
-@@ -490,37 +565,150 @@ export class ScheduleService extends TypertRemoteService {
+@@ -490,37 +547,150 @@ export class ScheduleService extends TypertRemoteService {
     * @param request - Task identity.
     * @returns The task, or a non-mutating miss.
     */
 -  @Remote('view')
    async view(request: ScheduleViewRequest): Promise<ScheduleViewResult> {
+-    const task = (await this.getDomain()).table('tasks').get(request.id)
 +    const result = await this.remoteView(request)
 +    return 'target' in result && result.target.kind === 'script'
 +      ? { id: request.id, code: 'schedule_not_found' }
@@ -2712,7 +2802,7 @@ index 03bf24a87e..1a28eb8c29 100644
 +   */
 +  @Remote('view')
 +  async remoteView(request: ScheduleViewRequest): Promise<ScheduleViewResult> {
-     const task = (await this.getDomain()).table('tasks').get(request.id)
++    const task = (await this.getTasks()).get(request.id)
      return task === undefined ? { id: request.id, code: 'schedule_not_found' } : this.entry(task)
    }
  
@@ -2729,10 +2819,11 @@ index 03bf24a87e..1a28eb8c29 100644
      if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 100) {
        throw new ScheduleInputError('invalid_rule', 'Delivery history limit must be a safe integer from 1 through 100.')
      }
-     const task = (await this.getDomain()).table('tasks').get(request.id)
+-    const task = (await this.getDomain()).table('tasks').get(request.id)
 -    return task === undefined
 -      ? { id: request.id, code: 'schedule_not_found' }
 -      : deliveryHistoryPage(task, request, this.limits.retention)
++    const task = (await this.getTasks()).get(request.id)
 +    if (task === undefined) return { id: request.id, code: 'schedule_not_found' }
 +    if (task.target.kind === 'script') return scriptHistoryPage(task, request, this.limits.retention)
 +    const page = deliveryHistoryPage(task, request, this.limits.retention)
@@ -2804,7 +2895,7 @@ index 03bf24a87e..1a28eb8c29 100644
 +    request: SchedulePublicationRequest, next: StoredSchedulePublication, previous: StoredSchedulePublication | undefined,
 +  ): Promise<boolean> {
 +    return this.serialize(async () => {
-+      const tasks = (await this.getDomain()).table('tasks')
++      const tasks = await this.getTasks()
 +      const task = tasks.get(request.id)
 +      if (task === undefined) return false
 +      if (!task.deliveryHistory.records.some(run => run.messageId === request.messageId)) return false
@@ -2854,9 +2945,34 @@ index 03bf24a87e..1a28eb8c29 100644
      } catch (error: unknown) {
        throwRemoteScheduleInput(error)
      }
-@@ -564,7 +752,8 @@ export class ScheduleService extends TypertRemoteService {
+@@ -536,7 +706,7 @@ export class ScheduleService extends TypertRemoteService {
+    */
+   @Remote('run')
+   async run(request: ScheduleRunRequest, signal?: AbortSignal): Promise<ScheduleRunResult> {
+-    await this.getDomain()
++    await this.getTasks()
+     /* v8 ignore next -- initialization installs the runtime before the domain becomes readable. */
+     if (this.runtime === undefined) throw new Error('Schedule runtime is unavailable')
+     const result = await this.runtime.runNow(request.id, signal)
+@@ -550,10 +720,8 @@ export class ScheduleService extends TypertRemoteService {
+    * Ended tasks never schedule another delivery, so the removal changes no pending
+    * target and no timer is recomputed. Rows are enumerated and removed in one FIFO
+    * slot, so a delivery ordered behind this call ends its task after the
+-   * enumeration rather than during it. The batch is one domain write: a normal
+-   * failure rejects with every listed row still stored, while a backend
+-   * `unknown-state` failure may have removed rows and quarantines the Host
+-   * domain, so later schedule operations reject until the domain is reopened.
++   * enumeration rather than during it. Each task store commits its own batch.
++   * If script deletion fails after reminder deletion, the reminder deletion remains committed.
+    * A successful nonempty batch emits `schedule/changed` without Agent notices.
+    * A rejected batch announces `schedule/changed` because it does not establish
+    * which rows landed, and clients then re-read the catalog.
+@@ -562,9 +730,10 @@ export class ScheduleService extends TypertRemoteService {
+   @Remote('deleteInactive')
+   async deleteInactive(): Promise<ScheduleDeleteInactiveResult> {
      return this.serialize<ScheduleDeleteInactiveResult>(async () => {
-       const tasks = (await this.getDomain()).table('tasks')
+-      const tasks = (await this.getDomain()).table('tasks')
++      const tasks = await this.getTasks()
        const ended = [...tasks.entries()]
 -        .filter(([, task]) => task.status === 'ended')
 +        .filter(([, task]) => task.status === 'ended'
@@ -2864,7 +2980,12 @@ index 03bf24a87e..1a28eb8c29 100644
          .map(([id]) => id)
        return { deleted: await this.removeRows(ended, 'schedule ended-task removal failed', false) }
      })
-@@ -611,11 +800,22 @@ export class ScheduleService extends TypertRemoteService {
+@@ -607,15 +776,26 @@ export class ScheduleService extends TypertRemoteService {
+       ? await this.resolveTarget(request.patch.target, signal)
+       : undefined
+     return this.serialize<ScheduleEditResult>(async () => {
+-      const tasks = (await this.getDomain()).table('tasks')
++      const tasks = await this.getTasks()
        signal?.throwIfAborted()
        const current = tasks.get(request.id)
        if (current === undefined) return { id: request.id, code: 'schedule_not_found' }
@@ -2887,7 +3008,7 @@ index 03bf24a87e..1a28eb8c29 100644
          this.emitChanged()
          this.runtime?.requestDrive()
          this.queueNotification(current, actorSessionId, 'deleted')
-@@ -642,6 +842,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -642,6 +822,7 @@ export class ScheduleService extends TypertRemoteService {
     * skip the following `requestDrive()`.
     */
    private emitChanged(): void {
@@ -2895,7 +3016,16 @@ index 03bf24a87e..1a28eb8c29 100644
      try {
        this.ctx.emit('schedule/changed')
      } catch (error: unknown) {
-@@ -671,6 +872,9 @@ export class ScheduleService extends TypertRemoteService {
+@@ -655,7 +836,7 @@ export class ScheduleService extends TypertRemoteService {
+     }
+   }
+
+-  private async getDomain(): Promise<Domain<typeof scheduleDomain>> {
++  private async getTasks(): ReturnType<typeof openScheduleTasks> {
+     await this.initialized
+     return this.ready
+   }
+@@ -671,6 +852,9 @@ export class ScheduleService extends TypertRemoteService {
     */
    private async resolveTarget(request: ScheduleTargetRequest, signal?: AbortSignal): Promise<ScheduleTarget> {
      switch (request.kind) {
@@ -2905,7 +3035,7 @@ index 03bf24a87e..1a28eb8c29 100644
        case 'session': {
          const target = { kind: 'session', sessionId: request.sessionId } as const
          await this.validateTarget(target, signal)
-@@ -692,6 +896,10 @@ export class ScheduleService extends TypertRemoteService {
+@@ -692,6 +876,10 @@ export class ScheduleService extends TypertRemoteService {
  
    /** Check arming prerequisites without activating a Session; repeated inside the mutation FIFO. */
    private async validateTarget(target: ScheduleTarget, signal?: AbortSignal): Promise<void> {
@@ -2916,7 +3046,13 @@ index 03bf24a87e..1a28eb8c29 100644
      if (target.kind === 'new') {
        this.requireSessionCreation()
        return
-@@ -732,6 +940,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -727,11 +915,12 @@ export class ScheduleService extends TypertRemoteService {
+
+   /** Every stored task as a catalog entry, in {@link compareEntries} order. */
+   private async entries(): Promise<ScheduleCatalogEntry[]> {
+-    return [...(await this.getDomain()).table('tasks').entries()].map(([, task]) => this.entry(task)).sort(compareEntries)
++    return (await this.getTasks()).entries().map(([, task]) => this.entry(task)).sort(compareEntries)
+   }
  
    private entry(task: ScheduleTask): ScheduleCatalogEntry {
      const floorEnd = this.runtime?.deliveryFloorEnd(task)
@@ -2924,7 +3060,7 @@ index 03bf24a87e..1a28eb8c29 100644
      return {
        ...task.record,
        target: task.target,
-@@ -742,6 +951,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -742,6 +931,7 @@ export class ScheduleService extends TypertRemoteService {
        ...(this.runtime?.isExecutionActive(task.record.id) === true ? { executionActive: true as const } : {}),
        ...(floorEnd === undefined ? {} : { deliveryFloorEndsAt: new Date(floorEnd).toISOString() }),
        ...(task.lastDelivery === undefined ? {} : { lastDelivery: task.lastDelivery }),
@@ -2932,7 +3068,43 @@ index 03bf24a87e..1a28eb8c29 100644
      }
    }
  
-@@ -832,6 +1042,7 @@ export class ScheduleService extends TypertRemoteService {
+@@ -799,8 +989,8 @@ export class ScheduleService extends TypertRemoteService {
+    */
+   private async stopSessionTasks(sessionId: SessionId): Promise<void> {
+     await this.serialize(async () => {
+-      const domain = await this.getDomain()
+-      const active = activeSessionTasks(domain, sessionId)
++      const tasks = await this.getTasks()
++      const active = activeSessionTasks(tasks, sessionId)
+       if (active.length === 0) return
+       await this.removeRows(active.map(task => task.record.id), 'schedule stop failed', true)
+       for (const task of active) this.queueNotification(task, sessionId, 'deleted')
+@@ -808,13 +998,8 @@ export class ScheduleService extends TypertRemoteService {
+   }
+
+   /**
+-   * Remove rows as one durable batch inside the current queue slot.
+-   *
+-   * The batch is one domain write: on success every present row is removed and
+-   * announced. Any rejection announces `schedule/changed` because it does not
+-   * establish which rows landed; a normal failure leaves every row stored, and
+-   * an `unknown-state` failure may have removed some. A rejection reason that
+-   * carries no Error is wrapped with the operation label.
++   * Remove rows in the current queue slot, with one durable batch per store.
++   * A rejection also announces `schedule/changed` so observers re-read the catalog.
+    * @param ids - rows to remove.
+    * @param label - failure message prefix naming the operation that owned them.
+    * @param rearm - whether the rows were armed, so the pending timer must be recomputed.
+@@ -824,7 +1009,7 @@ export class ScheduleService extends TypertRemoteService {
+     if (ids.length === 0) return 0
+     let removed: number
+     try {
+-      removed = await (await this.getDomain()).table('tasks').deleteMany(ids)
++      removed = await (await this.getTasks()).deleteMany(ids)
+     } catch (error: unknown) {
+       // A rejection never establishes which rows landed, and the backend can
+       // report `unknown-state` after removing some of them. Announce the change
+@@ -832,6 +1017,7 @@ export class ScheduleService extends TypertRemoteService {
        this.emitChanged()
        throw error instanceof Error ? error : new Error(`${label}: ${String(error)}`)
      }
@@ -3103,19 +3275,27 @@ index 5b01c0c9ac..eaac8355c2 100644
      // An archived Session cannot run the reminder, including a retry in an already-created reserved Session.
      if (reserved !== undefined && this.archived(reserved)) {
 diff --git a/packages/schedule/schedule/src/storage.ts b/packages/schedule/schedule/src/storage.ts
-index 13ac12e131..8925d851eb 100644
+index 13ac12e131..91aad43b43 100644
 --- a/packages/schedule/schedule/src/storage.ts
 +++ b/packages/schedule/schedule/src/storage.ts
-@@ -7,7 +7,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
+@@ -2,12 +2,14 @@
+ import { createHash } from 'node:crypto'
+ import { isDeepStrictEqual } from 'node:util'
+ import { z } from 'zod'
++import type { Context } from '@deepseek-ai/cordis'
++import { rethrowAfterCleanup } from './cleanup-failure.ts'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import { brandString } from '@deepseek-ai/dsh-brand'
  import type { MessageId } from '@deepseek-ai/dsh-llm/types'
- import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+-import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
++import { defineDomain, domainTable, type Domain } from '@deepseek-ai/dsh-storage-domain'
  import { decodeScheduleRecord } from './domain.ts'
 -import type { ScheduleDeliveryRecord, ScheduleId, ScheduleRecord, ScheduleTarget } from './types.ts'
 +import type { ScheduleDeliveryRecord, ScheduleId, ScheduleRecord, ScheduleScriptRunRecord, ScheduleTarget } from './types.ts'
  
  const recordSchema = z.unknown().transform((value, context): ScheduleRecord => {
    try {
-@@ -49,7 +49,22 @@ const createSpecSchema = z.object({
+@@ -49,7 +51,22 @@ const createSpecSchema = z.object({
    agentPreset: z.string().min(1).exactOptional(),
  }).strict()
  
@@ -3138,7 +3318,7 @@ index 13ac12e131..8925d851eb 100644
    z.object({ kind: z.literal('session'), sessionId: sessionIdSchema }).strict(),
    z.object({ kind: z.literal('new_once'), sessionId: sessionIdSchema.optional(), create: createSpecSchema.default({}) }).strict(),
    z.object({ kind: z.literal('new'), create: createSpecSchema.default({}) }).strict(),
-@@ -75,6 +90,13 @@ export const scheduleTaskSchema = z.object({
+@@ -75,6 +92,13 @@ export const scheduleTaskSchema = z.object({
    updatedAt: instantSchema.optional(),
    lastDelivery: deliveryReceiptSchema.optional(),
    deliveryHistory: deliveryHistorySchema.optional(),
@@ -3152,7 +3332,7 @@ index 13ac12e131..8925d851eb 100644
    pendingDelivery: z.object({ targetSessionId: sessionIdSchema }).strict().optional(),
  }).strict().transform(({ sessionId, target: savedTarget, lastDelivery, deliveryHistory, ...task }, context) => {
    const binding = savedTarget === undefined && sessionId !== undefined ? sessionIdSchema.safeParse(sessionId) : undefined
-@@ -91,7 +113,7 @@ export const scheduleTaskSchema = z.object({
+@@ -91,7 +115,7 @@ export const scheduleTaskSchema = z.object({
        : savedTarget
    const hasReceiptTarget = savedTarget === undefined
      ? binding?.success === true
@@ -3161,7 +3341,7 @@ index 13ac12e131..8925d851eb 100644
    const receipts = [lastDelivery, ...(deliveryHistory?.records ?? [])]
    if (!hasReceiptTarget && receipts.some(value => value !== undefined && value.targetSessionId === undefined)) {
      context.addIssue({ code: 'custom', message: 'A saved delivery without an existing destination must name its target Session' })
-@@ -100,7 +122,7 @@ export const scheduleTaskSchema = z.object({
+@@ -100,7 +124,7 @@ export const scheduleTaskSchema = z.object({
    const receipt = <T extends z.infer<typeof deliveryReceiptSchema>>(value: T): T & { targetSessionId: SessionId } => {
      if (value.targetSessionId !== undefined) return { ...value, targetSessionId: value.targetSessionId }
      /* v8 ignore next -- the receipt-destination validation above rejects this combination before normalization. */
@@ -3170,7 +3350,7 @@ index 13ac12e131..8925d851eb 100644
      return { ...value, targetSessionId: target.sessionId }
    }
    const last = lastDelivery === undefined ? undefined : receipt(lastDelivery)
-@@ -115,11 +137,13 @@ export const scheduleTaskSchema = z.object({
+@@ -115,11 +139,13 @@ export const scheduleTaskSchema = z.object({
      ...task,
      target,
      status: task.status === 'inactive' ? 'ended' as const : task.status,
@@ -3185,10 +3365,85 @@ index 13ac12e131..8925d851eb 100644
    const latest = task.deliveryHistory.records.at(-1)
    if (latest === undefined) return task.lastDelivery === undefined
    const { prompt: _prompt, ...receipt } = latest
-@@ -136,3 +160,24 @@ export const scheduleDomain = defineDomain({
+@@ -131,8 +157,98 @@ export const scheduleTaskSchema = z.object({
+ /** Persistent task value; a delivery receipt does not record model execution completion. */
+ export type ScheduleTask = z.infer<typeof scheduleTaskSchema>
+
+-/** Authoritative Host tasks retain their domain, backend routing, and envelope; v2 also reads v1 without startup writes. */
++/** Existing reminder storage. The reader also accepts legacy script rows for migration. */
+ export const scheduleDomain = defineDomain({
    name: 'schedule', version: 2, compatibleVersions: [1],
    tables: { tasks: domainTable<ScheduleId, ScheduleTask>(scheduleTaskSchema) },
  })
++
++/** Script tasks live outside the stock reminder domain so that the stock service can reopen it. */
++export const scheduleScriptDomain = defineDomain({
++  name: 'schedule_scripts', version: 1,
++  tables: { tasks: domainTable<ScheduleId, ScheduleTask>(scheduleTaskSchema.refine(task => task.target.kind === 'script')) },
++})
++
++/**
++ * Open the reminder and script stores and move any legacy script rows before starting the scheduler.
++ * @param ctx - Host context that supplies the storage facility.
++ * @returns One task view whose writes are routed to the task's owning domain.
++ */
++export async function openScheduleTasks(ctx: Context) {
++  const reminders = await ctx.storageDomain.open(scheduleDomain)
++  let scriptDomain: Domain<typeof scheduleScriptDomain> | undefined
++  try {
++    const scripts = scriptDomain = await ctx.storageDomain.open(scheduleScriptDomain)
++    const reminderRows = reminders.table('tasks')
++    const scriptRows = scripts.table('tasks')
++    for (const [id, task] of reminderRows.entries()) {
++      if (id !== task.record.id) throw new Error(`schedule: stored task key "${id}" differs from record id "${task.record.id}"`)
++      if (task.target.kind !== 'script') continue
++      const copied = scriptRows.get(id)
++      if (copied === undefined) await scriptRows.put(id, task)
++      else if (!isDeepStrictEqual(copied, task)) throw new Error(`schedule: conflicting copies of script task "${id}"`)
++      // An interrupted move can be retried after the destination has committed.
++      await reminderRows.delete(id)
++    }
++    for (const [id, task] of scriptRows.entries()) {
++      if (id !== task.record.id) throw new Error(`schedule: stored task key "${id}" differs from record id "${task.record.id}"`)
++      if (reminderRows.get(id) !== undefined) throw new Error(`schedule: duplicate task id "${id}"`)
++    }
++
++    return {
++      get: (id: ScheduleId) => reminderRows.get(id) ?? scriptRows.get(id),
++      entries: () => [...reminderRows.entries(), ...scriptRows.entries()],
++      put: (id: ScheduleId, task: ScheduleTask) => {
++        const table = task.target.kind === 'script' ? scriptRows : reminderRows
++        return table.put(id, scheduleTaskSchema.parse(task))
++      },
++      delete: (id: ScheduleId) => (scriptRows.get(id) === undefined ? reminderRows : scriptRows).delete(id),
++      async deleteMany(ids: readonly ScheduleId[]) {
++        const reminderIds: ScheduleId[] = []
++        const scriptIds: ScheduleId[] = []
++        for (const id of ids) (scriptRows.get(id) === undefined ? reminderIds : scriptIds).push(id)
++        const remindersDeleted = reminderIds.length === 0 ? 0 : await reminderRows.deleteMany(reminderIds)
++        const scriptsDeleted = scriptIds.length === 0 ? 0 : await scriptRows.deleteMany(scriptIds)
++        return remindersDeleted + scriptsDeleted
++      },
++      async close() {
++        try {
++          await scripts.close()
++        } catch (error: unknown) {
++          await rethrowAfterCleanup(error, () => reminders.close())
++        }
++        await reminders.close()
++      },
++    }
++  } catch (error: unknown) {
++    for (const domain of [scriptDomain, reminders]) {
++      try {
++        await domain?.close()
++      } catch (closeError: unknown) {
++        ctx.logger.warn(`schedule: closing a task store after an open failure failed: ${String(closeError)}`)
++      }
++    }
++    throw error
++  }
++}
 +
 +/** Stored outbound attempt, including the exact preview used on retry. */
 +const publicationSchema = z.object({
@@ -3530,7 +3785,7 @@ index 0a15582ca1..92b5e39b0b 100644
      deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
      ...fields,
 diff --git a/packages/schedule/schedule/tests/management.spec.ts b/packages/schedule/schedule/tests/management.spec.ts
-index ec33f4e8f6..96f46895ce 100644
+index ec33f4e8f6..9855291184 100644
 --- a/packages/schedule/schedule/tests/management.spec.ts
 +++ b/packages/schedule/schedule/tests/management.spec.ts
 @@ -211,7 +211,7 @@ it.each(['session', 'new_once'] as const)('refuses to re-arm an archived %s targ
@@ -3542,8 +3797,18 @@ index ec33f4e8f6..96f46895ce 100644
    test.ctx.provide('workspaceRegistry', { archivedSessionIds: [created.target.sessionId] })
    const paused = await test.service.edit({ id: created.id, action: 'update', patch: { active: false, title: 'Paused' } })
    expect(paused).toMatchObject({ title: 'Paused', status: 'paused' })
+@@ -347,8 +347,7 @@ it('rejects invalid rules, empty creation values, empty updates, and pagination
+ it('preserves an unexpected list failure across the Remote transport', async () => {
+   const { service } = await setup()
+   const failure = new Error('storage unavailable')
+-  vi.spyOn(service, 'list').mockRejectedValueOnce(failure)
+-  await expect(service.remoteList({})).rejects.toBe(failure)
++  await expect(service.remoteList({ get limit(): number { throw failure } })).rejects.toBe(failure)
+ })
+
+ it('orders historical ended tasks by creation time or the saved occurrence when timestamps are absent', async () => {
 diff --git a/packages/schedule/schedule/tests/plugin.spec.ts b/packages/schedule/schedule/tests/plugin.spec.ts
-index cd3a14e1ee..1b96e8526a 100644
+index cd3a14e1ee..fb1000840a 100644
 --- a/packages/schedule/schedule/tests/plugin.spec.ts
 +++ b/packages/schedule/schedule/tests/plugin.spec.ts
 @@ -137,7 +137,7 @@ describe('shared Schedule management', () => {
@@ -3555,6 +3820,14 @@ index cd3a14e1ee..1b96e8526a 100644
      sessionId = created.target.sessionId
      await createLiveSession(ctx, { id: sessionId })
      expect(created.target.kind).toBe(kind)
+@@ -552,6 +552,7 @@ describe('Schedule activation and shutdown', () => {
+         // so a rejected close must not replace the mismatch that Service.init reports.
+         facility.open = async (definition: Parameters<typeof openDomain>[0]) => {
+           const opened = await openDomain(definition)
++          if (definition.name !== scheduleDomain.name) return opened
+           // Same object through the prototype chain, with only close replaced, so
+           // the reopening domain keeps the table access the key check needs.
+           const reopened = Object.create(opened) as typeof opened
 diff --git a/packages/schedule/schedule/tsconfig.json b/packages/schedule/schedule/tsconfig.json
 index 7b5f5f43ca..564666c0db 100644
 --- a/packages/schedule/schedule/tsconfig.json
@@ -4163,10 +4436,10 @@ index 0000000..c432905
 +}
 diff --git a/packages/schedule/schedule/tests/scripts.spec.ts b/packages/schedule/schedule/tests/scripts.spec.ts
 new file mode 100644
-index 0000000000..14f09a60d8
+index 0000000000..cb8ca0afbc
 --- /dev/null
 +++ b/packages/schedule/schedule/tests/scripts.spec.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,121 @@
 +/** Script admission, permission checks, and restart recovery through Schedule's real task store. */
 +import { createHash } from 'node:crypto'
 +import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -4177,6 +4450,7 @@ index 0000000000..14f09a60d8
 +import type { SessionId } from '@deepseek-ai/dsh-session'
 +import { expect, it, vi, type TestContext } from 'vitest'
 +import { createAfterScheduleRecord } from '../src/domain.ts'
++import { scheduleDomain, scheduleScriptDomain } from '../src/storage.ts'
 +import type { ScheduleId } from '../src/types.ts'
 +import { harness, seededTask, seedTasks } from './harness.ts'
 +
@@ -4242,17 +4516,36 @@ index 0000000000..14f09a60d8
 +  expect(run.resolve).not.toHaveBeenCalled()
 +})
 +
-+it('recovers an in-flight script as interrupted without rearming the consumed occurrence', async (test) => {
++it.skipIf(process.platform === 'win32')('keeps newly saved scripts out of the stock reminder store', async (test) => {
++  const run = await fixture(test)
++  const reminder = await run.service.create({ title: 'Reminder', prompt: 'Test', timing })
++  const script = await run.service.create({ title: 'Report', prompt: binding.name, target: binding, timing })
++  await run.fiber.dispose()
++  const reminders = await run.ctx.storageDomain.open(scheduleDomain)
++  const scripts = await run.ctx.storageDomain.open(scheduleScriptDomain)
++  expect([...reminders.table('tasks').keys()]).toEqual([reminder.id])
++  expect([...scripts.table('tasks').keys()]).toEqual([script.id])
++  await reminders.close()
++  await scripts.close()
++})
++
++it.for([false, true])('recovers a legacy in-flight script (previously copied: %s)', async (copied, test) => {
 +  const id = brandString<ScheduleId>('interrupted-script')
 +  const rule = createAfterScheduleRecord(id, 'Report', 1, Date.now() - 6000, 'Report')
 +  const run = await harness({ beforeService: async (_ctx, facility) => {
-+    await seedTasks(facility, [seededTask(rule, binding, {
++    const task = seededTask(rule, binding, {
 +      status: 'ended',
 +      scriptHistory: { earlierRecordsPruned: false, records: [{
 +        kind: 'script', scriptName: binding.name, messageId: brandString<MessageId>('running-script'),
 +        scheduledAt: rule.scheduledAt, deliveredAt: rule.scheduledAt, execution: { status: 'running' },
 +      }] },
-+    })])
++    })
++    await seedTasks(facility, [task])
++    if (copied) {
++      const scripts = await facility.open(scheduleScriptDomain)
++      await scripts.table('tasks').put(id, task)
++      await scripts.close()
++    }
 +  } })
 +  test.onTestFinished(() => run.ctx.fiber.dispose())
 +  expect(await run.service.history({ id, limit: 1 })).toMatchObject({
@@ -4260,4 +4553,36 @@ index 0000000000..14f09a60d8
 +  })
 +  expect(await run.service.remoteView({ id })).toMatchObject({ status: 'ended', scheduledAt: rule.scheduledAt })
 +  expect(run.resolve).not.toHaveBeenCalled()
++  await run.fiber.dispose()
++  const reminders = await run.ctx.storageDomain.open(scheduleDomain)
++  const scripts = await run.ctx.storageDomain.open(scheduleScriptDomain)
++  expect(reminders.table('tasks').get(id)).toBeUndefined()
++  expect(scripts.table('tasks').get(id)?.scriptHistory?.records[0]?.execution.status).toBe('interrupted')
++  await reminders.close()
++  await scripts.close()
 +})
+diff --git a/packages/experimental/liveshare/src/endpoint-classification.ts b/packages/experimental/liveshare/src/endpoint-classification.ts
+index e4fef15de0..312ada093e 100644
+--- a/packages/experimental/liveshare/src/endpoint-classification.ts
++++ b/packages/experimental/liveshare/src/endpoint-classification.ts
+@@ -250,6 +250,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
+   'schedule/edit': 'owner-only', // owner schedules
+   'schedule/history': 'owner-only', // owner schedules
+   'schedule/list': 'owner-only', // owner schedules
++  'schedule/retryPublication': 'owner-only', // sends results to the configured destination
+   'schedule/run': 'owner-only', // owner schedules
+   'schedule/view': 'owner-only', // owner schedules
+   'subagents/interruptByUser': 'owner-only', // owner subagents
+diff --git a/packages/experimental/liveshare/tests/viewer-access-policy.spec.ts b/packages/experimental/liveshare/tests/viewer-access-policy.spec.ts
+index fe372d983e..d2ba98881a 100644
+--- a/packages/experimental/liveshare/tests/viewer-access-policy.spec.ts
++++ b/packages/experimental/liveshare/tests/viewer-access-policy.spec.ts
+@@ -471,7 +471,7 @@ describe('viewer page startup contract', () => {
+       'settings/describe',
+       'credentials/describe', 'pluginManager/listPlugins', 'schedule/catalog', 'schedule/create',
+       'schedule/deliveryLimits', 'schedule/deleteInactive', 'schedule/edit', 'schedule/history',
+-      'schedule/list', 'schedule/run', 'schedule/view', 'agentTeams/setEnabled'] as const
++      'schedule/list', 'schedule/retryPublication', 'schedule/run', 'schedule/view', 'agentTeams/setEnabled'] as const
+     for (const action of ownerOnly) expect(decide(action, GLOBAL)).toEqual(deny('liveshare/read-only'))
+     const granted = new Set(grants().flatMap(grant => [...grant.actions]))
+     for (const action of ownerOnly) expect(granted.has(action)).toBe(false)

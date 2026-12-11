@@ -58,6 +58,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   const skillDecisions = []
   let skillItems = [{ id: 'a'.repeat(64), action: 'create', reason: '部署流程已验证。',
     skill: { name: 'deploy-web', description: '部署 Web 服务时使用。', body: '1. 构建\n2. 部署' },
+    preview: '---\nname: deploy-web\ndescription: "部署 Web 服务时使用。"\n---\n\n1. 构建\n2. 部署\n',
     origin: { sessionId: 'session-2' },
     paths: { project: '/repo/.dsh/skills/deploy-web/SKILL.md', personal: '/home/.dsh/skills/deploy-web/SKILL.md' } }]
   const skillReview = { ...review, proposals: { queued: 1, duplicate: 0, blocked: 0, approved: 0, rejected: 0 } }
@@ -141,6 +142,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.match(mount.textContent, /技能提议1 项待审批/)
   assert.match(mount.textContent, /新建技能 · deploy-web.*部署流程已验证.*session-2/)
   assert.match(mount.textContent, /项目技能 · \/repo\/\.dsh\/skills\/deploy-web\/SKILL\.md/)
+  assert.equal(mount.querySelector('.pc-skill-body pre').textContent, skillItems[0].preview)
   const saveToProject = [...mount.querySelectorAll('button')].find(button => button.textContent === '保存到项目')
   await React.act(async () => saveToProject.click())
   assert.deepEqual(skillDecisions, [{ id: 'a'.repeat(64), decision: 'approve', scope: 'project' }])
