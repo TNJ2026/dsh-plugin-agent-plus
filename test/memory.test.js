@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { openMemoryApprovals, reviewCleanupIntervalMs, reviewRetentionMs } from '../lib/memory-approvals.js'
-import { installMemoryReview } from '../lib/memory-review.js'
+import { openReviewMetrics } from '../lib/review-metrics.js'
+import { installMemoryReview, reviewDefaults } from '../lib/memory-review.js'
 import { registerMemorySearch, registerMemoryTool } from '../lib/memory-tool.js'
 import { openTextFiles } from '../lib/text-files.js'
 
@@ -27,7 +28,10 @@ async function setup(t, memory = '已有记忆') {
     },
     close: async () => {},
   }) }
-  const reopen = () => openMemoryApprovals({ profileContext: { dir }, storageDomain }, files)
+  const context = { profileContext: { dir }, storageDomain }
+  const metrics = await openReviewMetrics(context)
+  t.after(() => metrics.close())
+  const reopen = () => openMemoryApprovals(context, files, metrics)
   const approvals = await reopen()
   t.after(() => approvals.close())
   const signal = new AbortController().signal
@@ -48,14 +52,14 @@ async function setup(t, memory = '已有记忆') {
     approve: ({ approvalId }) => approvals.resolve(approvalId, 'approve', signal),
     propose: args => execute('memory', { target: 'memory', ...args }),
     search: async query => (await execute('memory_search', { query })).results,
-    execute, reopen, stores,
+    execute, reopen, stores, metrics,
   }
 }
 
 test('on-demand memory requires approval, retains evidence and stays out of the snapshot', async t => {
   const { files, approvals, propose, approve, search, execute } = await setup(t)
   const pending = await propose({ action: 'add', content: '排查 Web 启动失败要检查环境变量',
-    on_demand: true, applies_when: 'DSH 0.2.2-rc.5', evidence: '启动失败时检查环境变量' })
+    scope: 'profile', on_demand: true, applies_when: 'DSH 0.2.2-rc.5', evidence: '启动失败时检查环境变量' })
   assert.ok(pending.pending)
   assert.deepEqual(await search('Web'), [])
   assert.deepEqual(approvals.list()[0].origin, {
@@ -74,7 +78,7 @@ test('on-demand memory requires approval, retains evidence and stays out of the 
 
 test('record IDs survive replacement, stale approvals conflict, and deletion removes search hits', async t => {
   const { files, propose, approve, search } = await setup(t, 'x'.repeat(2300))
-  const add = await propose({ action: 'add', content: 'Web 启动经验', on_demand: true, evidence: '并未说过' })
+  const add = await propose({ action: 'add', content: 'Web 启动经验', scope: 'profile', on_demand: true, evidence: '并未说过' })
   assert.equal((await approve(add)).outcome, 'approved')
   const [record] = await search('Web')
   assert.deepEqual(record.source, { sessionId: 'session-1' })
@@ -91,7 +95,7 @@ test('record IDs survive replacement, stale approvals conflict, and deletion rem
 test('saving the Memory editor preserves metadata for unchanged records and keeps on-demand entries', async t => {
   const { files, propose, approve } = await setup(t)
   await approve(await propose({ action: 'add', content: '常驻条目', applies_when: '所有项目' }))
-  await approve(await propose({ action: 'add', content: '按需条目', on_demand: true, applies_when: '仅 Web' }))
+  await approve(await propose({ action: 'add', content: '按需条目', scope: 'profile', on_demand: true, applies_when: '仅 Web' }))
   const before = files.readMemory().records
   const pinned = before.find(record => record.content === '常驻条目')
   const onDemand = before.find(record => record.onDemand)
@@ -115,11 +119,12 @@ function turnEvents(count, { user = index => `项目 ${index} 使用 8080 端口
 }
 
 async function reviewHarness(t, events, {
-  files, output = () => [], failedObservation = false, failedModel = false, checkpoints = new Map(), approvalStore,
+  files, output = () => [], failedObservation = false, failedModel = false, checkpoints = new Map(), approvalStore, settings, metrics, usage,
 } = {}) {
   let listener
   let cleanup
   const requests = []
+  const wire = []
   const observations = []
   const proposals = []
   const warnings = []
@@ -140,7 +145,9 @@ async function reviewHarness(t, events, {
       return { events, inheritedEventCount: 0, [Symbol.dispose]() {} }
     } },
     llm: { async *stream(input) {
-      const request = JSON.parse(input.messages[0].content[0].text)
+      const encoded = input.messages[0].content[0].text
+      wire.push({ bytes: Buffer.byteLength(input.system) + Buffer.byteLength(encoded), maxTokens: input.maxTokens })
+      const request = JSON.parse(encoded)
       requests.push(request)
       if (failedModel) {
         failedModel = false
@@ -150,6 +157,7 @@ async function reviewHarness(t, events, {
       const text = typeof result === 'string' ? result : JSON.stringify(result)
       yield { type: 'block-end', index: 0, block: { type: 'text', text } }
       yield { type: 'finish', reason: { kind: 'stop' } }
+      if (usage) yield { type: 'usage', usage }
     } },
     on: (_type, handler) => { listener = handler },
     async effect(run) {
@@ -168,11 +176,11 @@ async function reviewHarness(t, events, {
   const ctx = { inject: (_dependencies, apply) => { setupReview = apply(review) } }
   const approvals = approvalStore ?? { stage: async (...args) => proposals.push(args), releaseReview: async () => {} }
   const input = files ?? { readField: () => ({ value: '', revision: 'rev' }), readMemory: () => ({ records: [], revision: 'rev' }) }
-  installMemoryReview(ctx, input, () => true, approvals)
+  installMemoryReview(ctx, input, () => true, approvals, settings, metrics)
   await setupReview
   t.after(cleanup)
   return {
-    notify: (turn, id = 'session') => listener({ id, header: {},
+    notify: (turn, id = 'session', cwd) => listener?.({ id, header: { cwd },
       requestHeader: () => ({ config: { provider: 'test', model: id } }) }, events[turn * 4 - 1]),
     through(turn, id = 'session') {
       const seq = turn * 4 - 1
@@ -188,7 +196,7 @@ async function reviewHarness(t, events, {
       warningWaiters.set(number, warning)
       return warning.promise
     },
-    close: cleanup, checkpoints, requests, observations, proposals,
+    close: cleanup, checkpoints, requests, wire, observations, proposals,
   }
 }
 
@@ -457,4 +465,111 @@ test('review sees on-demand entries and truncates inputs without splitting emoji
   assert.deepEqual(existing, { memory: memory.slice(0, -1), user: user.slice(0, -1),
     onDemandMemory: [{ id: 'on-demand', content: archived, appliesWhen: '仅 Web' }] })
   assert.deepEqual(turns[0], { user: turnUser.slice(0, -1), assistant: turnAssistant.slice(0, -1) })
+})
+
+test('background review reads and stages only the originating workspace memory', { timeout: 3000 }, async t => {
+  const { files, approvals, approve } = await setup(t)
+  const signal = new AbortController().signal
+  const workspaces = mkdtempSync(join(tmpdir(), 'personal-review-workspaces-'))
+  t.after(() => rmSync(workspaces, { recursive: true, force: true }))
+  const workspace = join(workspaces, 'source')
+  const other = join(workspaces, 'other')
+  mkdirSync(workspace)
+  mkdirSync(other)
+  for (const [cwd, content] of [[workspace, '原工作区端口'], [other, '其他工作区端口']]) {
+    await approve(await approvals.stage({ action: 'add', target: 'memory', scope: 'workspace', content },
+      'chat', signal, undefined, undefined, undefined, realpathSync.native(cwd)))
+  }
+  const runner = await reviewHarness(t, turnEvents(10), {
+    files, approvalStore: approvals, output: () => [{ action: 'add', target: 'memory', scope: 'workspace',
+      content: '本次复盘结果' }],
+  })
+  runner.notify(1, 'session', workspace)
+  runner.notify(10, 'session', workspace)
+  await runner.through(10)
+  assert.deepEqual(runner.requests[0].existing.onDemandMemory.map(entry => [entry.scope, entry.content]),
+    [['workspace', '原工作区端口']])
+  const [proposal] = approvals.list()
+  assert.equal(proposal.workspace, realpathSync.native(workspace))
+  assert.equal((await approve({ approvalId: proposal.id })).outcome, 'approved')
+  assert.equal(files.workspaceMemory(realpathSync.native(other)).readMemory().records.length, 1)
+})
+
+test('background review enforces its payload budget and counts provider usage and proposal decisions', { timeout: 3000 }, async t => {
+  const { approvals, files, approve, metrics } = await setup(t)
+  const discardedEvidence = '来源文本不会传给模型'
+  const runner = await reviewHarness(t, turnEvents(2, { user: () => '🌱'.repeat(1500) + discardedEvidence }), {
+    files, metrics, approvalStore: approvals,
+    settings: { ...reviewDefaults, batchTurns: 2, maxInputBytes: 4096, maxOutputTokens: 512 },
+    usage: { inputTokens: 150, cacheReadTokens: 250, outputTokens: 20 },
+    output: () => [
+      { action: 'add', target: 'memory', content: '重复候选', evidence: discardedEvidence },
+      { action: 'add', target: 'memory', content: '重复候选' },
+      { action: 'add', target: 'user', content: '会被拒绝的偏好' },
+      { action: 'add', target: 'memory', content: '需要工作区', scope: 'workspace' },
+    ],
+  })
+  runner.notify(1)
+  runner.notify(2)
+  await runner.through(2)
+  assert.equal(runner.wire.length, 1)
+  assert.ok(runner.wire[0].bytes <= 4096)
+  assert.equal(runner.wire[0].maxTokens, 512)
+  assert.match(runner.requests[0].turns[0].user, /^🌱*$/u)
+  const [approved, rejected] = approvals.list()
+  assert.equal(approved.origin.excerpt, undefined)
+  assert.equal((await approve({ approvalId: approved.id })).outcome, 'approved')
+  assert.equal((await approvals.resolve(rejected.id, 'reject', new AbortController().signal)).outcome, 'rejected')
+  assert.deepEqual(metrics.summary(true), {
+    enabled: true,
+    calls: { started: 0, completed: 1, failed: 0, withUsage: 1,
+      inputTokens: 150, cacheReadTokens: 250, cacheWriteTokens: 0, outputTokens: 20 },
+    proposals: { queued: 0, duplicate: 1, blocked: 1, approved: 1, rejected: 1 },
+  })
+})
+
+test('disabling background review suppresses new model requests', { timeout: 3000 }, async t => {
+  const runner = await reviewHarness(t, turnEvents(10), { settings: { ...reviewDefaults, enabled: false } })
+  runner.notify(10)
+  await runner.close()
+  assert.deepEqual(runner.observations, [])
+  assert.deepEqual(runner.requests, [])
+})
+
+test('background review batches two explicit corrections before reaching the normal threshold', { timeout: 3000 }, async t => {
+  const runner = await reviewHarness(t, turnEvents(3, {
+    user: index => index === 0 ? '纠正：项目名称是 Atlas' : index === 2 ? '更正：生成报告前先核对时区' : '继续',
+  }), { settings: { ...reviewDefaults, correctionTrigger: true } })
+  runner.notify(1)
+  runner.notify(3)
+  await runner.through(3)
+  assert.equal(runner.requests.length, 1)
+  assert.equal(runner.requests[0].turns.length, 3)
+})
+
+test('a profile atomically reserves its daily review budget across concurrent sessions', async t => {
+  const { metrics } = await setup(t)
+  const reserved = await Promise.all([metrics.startRequest(1), metrics.startRequest(1), metrics.startRequest(1)])
+  assert.equal(reserved.filter(Boolean).length, 1)
+  assert.equal(metrics.canStart(1), false)
+  const admitted = reserved.find(Boolean)
+  await metrics.finishRequest(admitted, 'failed')
+  assert.equal(await metrics.startRequest(1), undefined)
+  assert.deepEqual(metrics.summary(true, 1).budget, { used: 1, dailyRequestLimit: 1 })
+})
+
+test('defers unread turns until the UTC review budget renews', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-10T23:59:00.000Z') })
+  const { metrics } = await setup(t)
+  const runner = await reviewHarness(t, turnEvents(3), {
+    metrics, settings: { ...reviewDefaults, batchTurns: 1, dailyRequestLimit: 1 },
+  })
+  runner.notify(1)
+  await runner.through(1)
+  assert.equal(metrics.canStart(1), false)
+  t.mock.timers.tick(60_000)
+  runner.notify(3)
+  await runner.through(2)
+  assert.equal(runner.requests.length, 2)
+  assert.equal(metrics.summary(true, 1).budget.used, 1)
 })

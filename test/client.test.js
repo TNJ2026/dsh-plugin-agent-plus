@@ -49,7 +49,36 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   let saved = '初始记忆'
   let items = [{ id: 'proposal-1', source: 'review', origin: { sessionId: 'session-1', messageId: 'message-1', excerpt: '以前的原话' },
     request: { action: 'add', target: 'memory', content: '新的经验', applies_when: '仅 Web', on_demand: true } }]
+  const review = {
+    enabled: true,
+    calls: { started: 1, completed: 2, failed: 1, withUsage: 2, inputTokens: 140,
+      cacheReadTokens: 200, cacheWriteTokens: 10, outputTokens: 60 },
+    proposals: { queued: 1, duplicate: 2, blocked: 1, approved: 1, rejected: 1 },
+  }
+  const skillDecisions = []
+  let skillItems = [{ id: 'a'.repeat(64), action: 'create', reason: '部署流程已验证。',
+    skill: { name: 'deploy-web', description: '部署 Web 服务时使用。', body: '1. 构建\n2. 部署' },
+    origin: { sessionId: 'session-2' },
+    paths: { project: '/repo/.dsh/skills/deploy-web/SKILL.md', personal: '/home/.dsh/skills/deploy-web/SKILL.md' } }]
+  const skillReview = { ...review, proposals: { queued: 1, duplicate: 0, blocked: 0, approved: 0, rejected: 0 } }
+  const toolSearchChanges = []
+  let toolSearch = { enabled: false, tools: ['mcp__*'], supported: true }
   const fetch = async (url, options) => {
+    if (url.endsWith('/tool-search')) {
+      if (options.method === 'POST') {
+        toolSearchChanges.push(JSON.parse(options.body))
+        toolSearch = { ...toolSearch, ...JSON.parse(options.body) }
+      }
+      return Response.json(toolSearch)
+    }
+    if (url.endsWith('/skills')) {
+      if (options.method === 'POST') {
+        skillDecisions.push(JSON.parse(options.body))
+        skillItems = []
+        return Response.json({ items: skillItems, outcome: 'approved', path: '/repo/.dsh/skills/deploy-web/SKILL.md', review: skillReview })
+      }
+      return Response.json({ items: skillItems, review: skillReview })
+    }
     if (url.includes('/session?')) return Response.json({ mode: 'locked', injection: 'on' })
     if (url.endsWith('/files')) {
       if (options.method === 'POST') {
@@ -66,7 +95,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
       items = []
       return Response.json({ items, outcome: 'approved' })
     }
-    return Response.json({ items })
+    return Response.json({ items, review })
   }
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   new Function('window', 'document', 'fetch', source)(window, document, fetch)
@@ -77,6 +106,8 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.match(mount.textContent, /使用此会话已锁定的个人上下文/)
   assert.match(mount.textContent, /session-1.*message-1.*以前的原话.*仅 Web/)
   assert.match(mount.textContent, /使用 memory_search 按需召回/)
+  assert.match(mount.textContent, /采纳 1\/2（50%） · 重复 2\/6（33%）/)
+  assert.match(mount.textContent, /2\/4 次报告用量 · 输入 140 tokens · 缓存读\/写 200\/10 tokens · 输出 60 tokens/)
 
   const memory = mount.querySelector('#dsh-personal-context-panel-memory textarea')
   const save = mount.querySelector('button[aria-label="保存 Memory"]')
@@ -106,6 +137,23 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => approve.click())
   assert.deepEqual(decision, [{ id: 'proposal-1', decision: 'approve' }])
   assert.match(mount.textContent, /已批准并写入记忆/)
+
+  assert.match(mount.textContent, /技能提议1 项待审批/)
+  assert.match(mount.textContent, /新建技能 · deploy-web.*部署流程已验证.*session-2/)
+  assert.match(mount.textContent, /项目技能 · \/repo\/\.dsh\/skills\/deploy-web\/SKILL\.md/)
+  const saveToProject = [...mount.querySelectorAll('button')].find(button => button.textContent === '保存到项目')
+  await React.act(async () => saveToProject.click())
+  assert.deepEqual(skillDecisions, [{ id: 'a'.repeat(64), decision: 'approve', scope: 'project' }])
+  assert.match(mount.textContent, /已保存技能：\/repo\/\.dsh\/skills\/deploy-web\/SKILL\.md/)
+  assert.match(mount.textContent, /暂无技能提议/)
+
+  const toolSwitch = mount.querySelector('input[role="switch"]')
+  assert.equal(toolSwitch.checked, false)
+  assert.match(mount.textContent, /工具按需加载.*不预先列出 mcp__\* 工具/)
+  await React.act(async () => toolSwitch.click())
+  assert.deepEqual(toolSearchChanges, [{ enabled: true }])
+  assert.equal(toolSwitch.checked, true)
+  assert.match(mount.textContent, /已开启，对之后新建的个人聊天会话生效/)
 
   state.byId.current.projectionValues.agentPreset = 'standard'
   onSessionsChanged()

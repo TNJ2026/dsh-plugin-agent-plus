@@ -1,2 +1,5 @@
 node_modules/
 /*.tgz
+
+/automation/runtime/
+.DS_Store

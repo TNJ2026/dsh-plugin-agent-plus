@@ -1,0 +1,35 @@
+# Bilingual-pair consistency record for hermes-agent-comparison.md: per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+/:
+  en: f62e34b613335315
+  zh: bac45f2820156704
+/deepseek-harness-and-hermes-agent-feature-comparison:
+  en: 6e50915adaa7f35b
+  zh: 300ea3a8b44b0ae9
+/deepseek-harness-and-hermes-agent-feature-comparison/summary:
+  en: 985191c4f4b66151
+  zh: 969c50d89ec2bcfc
+/deepseek-harness-and-hermes-agent-feature-comparison/table-of-contents:
+  en: 83b7ec95e85edccf
+  zh: a23fe19357051f4b
+/deepseek-harness-and-hermes-agent-feature-comparison/shared-capabilities-and-differences:
+  en: 80fd781013a1eb3a
+  zh: 335ca0ba90a6bd3e
+/deepseek-harness-and-hermes-agent-feature-comparison/choosing-by-use-case:
+  en: b53bb3c20db7961b
+  zh: ee05c6b2cd4d598f
+/deepseek-harness-and-hermes-agent-feature-comparison/what-dsh-can-borrow-from-hermes:
+  en: b47e1ec30dacd922
+  zh: 62c5c0c397d74ed4
+/deepseek-harness-and-hermes-agent-feature-comparison/what-dsh-can-borrow-from-hermes/cross-session-memory:
+  en: 67b58168be1cafa8
+  zh: 03b2b5d183afdadb
+/deepseek-harness-and-hermes-agent-feature-comparison/what-dsh-can-borrow-from-hermes/skill-authoring:
+  en: 9f1d29eb070ff7e0
+  zh: 30db350876249210
+/deepseek-harness-and-hermes-agent-feature-comparison/what-dsh-can-borrow-from-hermes/scheduled-tasks:
+  en: 7673ca6047778653
+  zh: c32f32fb53b81bc9
+/deepseek-harness-and-hermes-agent-feature-comparison/developer-references:
+  en: 6fa85b4b2ece8c79
+  zh: 30ed141016d6816b
