@@ -39,9 +39,9 @@ async function setup(t, memory = '已有记忆') {
   const ctx = { tools: { register: tool => tools.set(tool.name, tool) } }
   registerMemoryTool(ctx, approvals, session => session.personal)
   registerMemorySearch(ctx, files, session => session.personal)
-  const execute = async (name, args, personal = true) => {
-    const session = { id: 'session-1', personal, deriveMessages: () => [{
-      id: 'message-1', role: 'user', source: { kind: 'user' },
+  const execute = async (name, args, personal = true, rpcId, events = []) => {
+    const session = { id: 'session-1', personal, snapshotEvents: () => events, deriveMessages: () => [{
+      id: 'message-1', role: 'user', source: { kind: 'user', rpcId },
       content: [{ type: 'text', text: 'Web 启动失败时检查环境变量' }],
     }] }
     return JSON.parse(await tools.get(name).execute(args, { agent: { session }, signal }))
@@ -572,4 +572,39 @@ test('defers unread turns until the UTC review budget renews', { timeout: 3000 }
   await runner.through(2)
   assert.equal(runner.requests.length, 2)
   assert.equal(metrics.summary(true, 1).budget.used, 1)
+})
+
+test('delegation tasks and receipts cannot supply chat evidence or background review turns', { timeout: 3000 }, async t => {
+  const { execute, approvals } = await setup(t)
+  const events = turnEvents(12)
+  for (const [index, rpcId] of ['delegate-' + 'a'.repeat(64), 'delegate-reply-' + randomUUID()].entries()) {
+    events[index * 4 + 1].data.source.rpcId = rpcId
+    const active = await execute('memory', { action: 'add', target: 'user', content: 'agent claim' },
+      true, rpcId, events.slice(index * 4, index * 4 + 2))
+    assert.equal(active.success, false)
+    await execute('memory', { action: 'add', target: 'memory', content: 'proposal ' + index,
+      evidence: '启动失败时检查环境变量' }, true, rpcId)
+  }
+  assert.deepEqual(approvals.list().map(item => item.origin), [{ sessionId: 'session-1' }, { sessionId: 'session-1' }])
+  const runner = await reviewHarness(t, events)
+  runner.notify(1)
+  runner.notify(12)
+  await runner.through(12)
+  assert.deepEqual(runner.requests[0].turns.map(turn => turn.user),
+    Array.from({ length: 10 }, (_, i) => `项目 ${i + 2} 使用 8080 端口`))
+})
+
+test('live review toggles skip turns from the disabled interval', { timeout: 3000 }, async t => {
+  const events = turnEvents(3).map(event => ({ ...event, time: event.seq + 100 }))
+  const settings = { ...reviewDefaults, enabled: true, batchTurns: 1 }
+  const runner = await reviewHarness(t, events, { settings })
+  runner.notify(1)
+  await runner.through(1)
+  settings.enabled = false
+  runner.notify(2)
+  settings.since = 108
+  settings.enabled = true
+  runner.notify(3)
+  await runner.through(3)
+  assert.deepEqual(runner.requests.map(request => request.turns[0].user), ['项目 0 使用 8080 端口', '项目 2 使用 8080 端口'])
 })

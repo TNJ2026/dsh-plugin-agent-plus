@@ -1,3 +1,4 @@
+import { scheduleImEnabled } from '../lib/feature-settings.js'
 import Schema from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 
@@ -31,6 +32,8 @@ export function apply(ctx, config) {
         from: route.from,
         async send(body, operationId) {
           try {
+            const dir = ctx.get('profileContext')?.dir
+            if (dir && !scheduleImEnabled(dir)) return 'failed'
             const result = await scope.im.send(chat, body, { operationId })
             switch (result.status) {
               case 'confirmed': return 'sent'

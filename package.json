@@ -1,7 +1,7 @@
 {
-  "name": "dsh-personal-context",
-  "version": "0.15.1",
-  "description": "Edit Memory, Soul, and User and pin personal context per DeepSeek Harness conversation.",
+  "name": "dsh-plugin-agent-plus",
+  "version": "0.16.1",
+  "description": "Agent Plus for DeepSeek Harness provides personal context, long-term memory, skill learning, tool search, managed agents, delegation, scheduling, IM chat, and training data export.",
   "type": "module",
   "main": "./lib/index.js",
   "scripts": {
@@ -25,7 +25,7 @@
     "training"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0 || 0.3.0-alpha.1"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.1",

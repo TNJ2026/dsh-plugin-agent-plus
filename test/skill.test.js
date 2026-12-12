@@ -334,3 +334,32 @@ test('proposal IDs are deterministic per reviewed turn', () => {
   assert.equal(skillProposalKey('a', 3), skillProposalKey('a', 3))
   assert.notEqual(skillProposalKey('a', 3), skillProposalKey('a', 4))
 })
+
+test('delegated and mixed turns cannot supply skill evidence', () => {
+  const events = turnEvents([{ tools: 5 }, { tools: 5 }, { tools: 5 }])
+  const users = events.filter(event => event.type === 'user/message')
+  users[0].data.source.rpcId = 'delegate-' + '0'.repeat(64)
+  events.splice(users[1].seq + 1, 0, { ...users[1], data: { ...users[1].data,
+    source: { kind: 'user', rpcId: 'delegate-reply-' + crypto.randomUUID() } } })
+  assert.deepEqual(skillTurns(events, -1, events.at(-1).seq).map(turn => turn.user[0].id), ['user-2'])
+})
+
+test('a skill edited while the review model is responding is never staged', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'skill-race-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'SKILL.md')
+  const before = skillMarkdown(deploySkill)
+  writeFileSync(path, before)
+  const runner = await harness(t, turnEvents([{ tools: 5 }]), {
+    catalog: [{ name: deploySkill.name, description: deploySkill.description, source: 'project-dsh', path }],
+    output: () => {
+      writeFileSync(path, before + 'New user instructions')
+      return { ...deploySkill, action: 'update' }
+    },
+  })
+  await runner.end(1)
+  assert.equal(runner.requests[0].payload.existingSkills[0].editable, true)
+  assert.deepEqual(runner.proposals.list(), [])
+  assert.equal(runner.metrics.summary(true).proposals.blocked, 1)
+  assert.equal(readFileSync(path, 'utf8'), before + 'New user instructions')
+})

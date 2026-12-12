@@ -9,7 +9,7 @@ const chat = { key: 'fixture:bot|private-channel', bot: 'fixture:bot', source: s
   ref: { id: 'private-channel', type: 'direct' } }
 const base = { via: 'platform', addressed: true, sender: { id: 'member', self: false }, chat }
 
-async function setup(t) {
+async function setup(t, enabled) {
   const tables = new Map()
   const sessions = new Map()
   const delivered = []
@@ -62,7 +62,7 @@ async function setup(t) {
   const managed = { get: id => id === owner.id ? owner : undefined }
   let bridge
   async function start() {
-    bridge = await openManagedAgentIm(host, managed)
+    bridge = await openManagedAgentIm(host, managed, enabled)
     bridge.start()
     bridge.registerRoute({ logger: host.logger, connection: { fetch: { register: route => { fetch = route.fetch } } } })
   }
@@ -90,7 +90,7 @@ async function setup(t) {
     }
     assert.fail('Missing IM status ' + status)
   }
-  return { api, pair, receive, waitStatus, delivered, published,
+  return { api, pair, receive, waitStatus, delivered, published, sessions,
     setConflicting: records => { conflicting = records },
     setPublicationStatus: value => { publicationStatus = value },
     async reopen() { await bridge.close(); await start() },
@@ -156,4 +156,33 @@ test('revocation stops pending publication and uncertain results are not sent ag
   await bridge.waitStatus('revoked')
   assert.equal(bridge.published.length, 1)
   assert.equal((await bridge.receive({ key: 'fixture:bot|after-unbind', text: 'After revocation' })).by, 'next')
+})
+
+test('editing an IM prompt locally prevents publishing the local answer after restart', async t => {
+  const bridge = await setup(t)
+  await bridge.receive((await bridge.pair()).message)
+  await bridge.receive({ key: 'fixture:bot|edit', text: 'Remote question' })
+  const events = bridge.sessions.get(owner.sessionId)
+  const local = { ...events[3].data, content: [{ type: 'text', text: 'Private local question' }] }
+  events[3].data = local
+  events.splice(1, 0, { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0,
+    removedCount: 1, outcome: 'canceled', inserted: [local] } })
+  await bridge.reopen()
+  await bridge.waitStatus('finished')
+  assert.equal(bridge.published.length, 0)
+})
+
+test('switching off private chat preserves bindings while stopping incoming and pending replies', async t => {
+  let enabled = true
+  const bridge = await setup(t, () => enabled)
+  await bridge.receive((await bridge.pair()).message)
+  await bridge.receive({ key: 'fixture:bot|first', text: 'pending' })
+  enabled = false
+  assert.equal((await bridge.api('pair')).status, 403)
+  assert.equal((await bridge.receive({ key: 'fixture:bot|second', text: 'blocked' })).kind, 'ignored')
+  await bridge.waitStatus('revoked')
+  assert.equal(bridge.published.length, 0)
+  assert.equal(bridge.delivered.length, 1)
+  enabled = true
+  assert.equal((await bridge.api('detail')).binding.chat, chat.key)
 })

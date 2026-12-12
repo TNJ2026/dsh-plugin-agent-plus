@@ -4,8 +4,8 @@
     path: !!js process.getBuiltinModule('node:path').join(ctx.get('profileContext').dir, 'session-search.sqlite')
 
 - insert:
-    - id: dsh-personal-context
-      name: dsh-personal-context
+    - id: dsh-plugin-agent-plus
+      name: dsh-plugin-agent-plus
     - id: preset-dsh-personal-chat
       name: '@deepseek-ai/dsh-agent-preset'
       config:

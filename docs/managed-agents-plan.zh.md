@@ -1,6 +1,6 @@
 # 长期智能体实现方案
 
-在 `dsh-personal-context` 中新增「智能体」面板。每个智能体有自己的名称、工作区、模型设置、固定会话和经审批的记忆。定时任务继续由 DSH 调度。首版以同一 Desktop 配置档案内的使用为目标，面板、身份配置、会话归属和任务视图由插件实现。
+在 `dsh-plugin-agent-plus` 中新增「智能体」面板。每个智能体有自己的名称、工作区、模型设置、固定会话和经审批的记忆。定时任务继续由 DSH 调度。首版以同一 Desktop 配置档案内的使用为目标，面板、身份配置、会话归属和任务视图由插件实现。
 
 Hermes 的 Agents 将每个 Agent 的固定 Bot Chat、配置和任务放在一个入口里。DSH 已有会话级 Agent Preset、持久会话和定时任务，适合复用这些能力来实现同类工作流。[Hermes Agents](https://hermesagent.com/docs/user-guide/bot-mode)
 

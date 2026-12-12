@@ -27,16 +27,22 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   let view
   let onSessionsChanged
   const registrations = []
+  const settings = new Map()
   const state = { byId: { current: {
     projectionValues: { agentPreset: 'dsh-personal-chat' }, retainedBy: { mainView: 1 },
   } } }
-  window.__ModuleLoader__ = { load({ factory }) {
+  window.__ModuleLoader__ = { load({ id, factory }) {
+    assert.equal(id, 'dsh-plugin-agent-plus')
     disposeSlots = factory(name => { assert.equal(name, 'react'); return React }).apply({
       sessions: { list: { getSnapshot: () => state, subscribe: listener => {
         onSessionsChanged = listener
         return () => { onSessionsChanged = null }
       } } },
       slots: { inject: (_name, initialize) => initialize(), register: (slot, component) => {
+        if (slot.name !== 'conversation.view') {
+          settings.set(slot.name, component)
+          return () => settings.delete(slot.name)
+        }
         registrations.push(slot.label)
         view = component
         return () => { view = null }
@@ -64,7 +70,17 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   const skillReview = { ...review, proposals: { queued: 1, duplicate: 0, blocked: 0, approved: 0, rejected: 0 } }
   const toolSearchChanges = []
   let toolSearch = { enabled: false, tools: ['mcp__*'], supported: true }
+  const flags = { reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
+    if (url.endsWith('/settings')) {
+      if (options.method === 'POST') {
+        const { key, enabled } = JSON.parse(options.body)
+        if (key === 'skillReviewEnabled') return Response.json({ error: '测试写入失败' }, { status: 500 })
+        flags[key] = enabled
+      }
+      return Response.json({ values: flags, toolSearchSupported: false, tools: ['mcp__*'],
+        limits: { batchTurns: 9, memoryDaily: 11, skillDaily: 6, minToolCalls: 4 } })
+    }
     if (url.endsWith('/tool-search')) {
       if (options.method === 'POST') {
         toolSearchChanges.push(JSON.parse(options.body))
@@ -101,6 +117,20 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   new Function('window', 'document', 'fetch', source)(window, document, fetch)
   assert.deepEqual(registrations, ['个人上下文'])
+  assert.equal(settings.get('settings.section'), settings.get('plugins.bundle.config'))
+  await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
+  const switches = [...mount.querySelectorAll('[role=switch]')]
+  const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
+  assert.equal(switches.length, 14)
+  assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
+  assert.match(mount.textContent, /每 9 轮.*每天最多 11 次/)
+  assert.equal(switchFor('工具按需加载').disabled, true)
+  await React.act(async () => switchFor('后台记忆复盘').click())
+  assert.equal(flags.reviewEnabled, false)
+  assert.equal(switchFor('纠正后提前复盘').disabled, true)
+  await React.act(async () => switchFor('后台技能提议').click())
+  assert.equal(switchFor('后台技能提议').checked, false)
+  assert.match(mount.querySelector('[role=alert]').textContent, /测试写入失败/)
   await React.act(async () => root.render(React.createElement(view, {
     sessionId: 'current', useSession: select => select({}), useSessions: select => select(state),
   })))

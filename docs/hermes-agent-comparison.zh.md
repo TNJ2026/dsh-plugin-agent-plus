@@ -6,7 +6,7 @@ description: "对比 DeepSeek Harness 与 Hermes Agent，并为跨会话记忆�
 
 [English](hermes-agent-comparison.md) | 中文
 
-DSH 一栏包含 `dsh-personal-context` 插件为 DSH 0.2.3-alpha.4 增加的运行记录、纯脚本任务和 IM 投递。[插件定时任务说明](automation.zh.md)。
+DSH 一栏包含 `dsh-plugin-agent-plus` 插件为 DSH 0.2.3-alpha.4 增加的运行记录、纯脚本任务和 IM 投递。[插件定时任务说明](automation.zh.md)。
 
 ## 概要
 
@@ -59,7 +59,7 @@ P0 是首批实施项，P1 在其基础上推进，P2 等实际使用证明确�
 
 Hermes 在会话开始时载入一份精简的记忆快照，agent 也可以按需搜索旧会话。它支持暂存待审批的写入，并展示学习记录。DSH 可先支持经用户批准的配置档案级偏好，以及限本工作区使用的项目经验。新 Session 的初始上下文只载入少量已批准、普遍适用的条目。项目经验按相关性和适用条件检索，并提供来源与修订信息供审核。执行替换或删除前，确认原条目仍与审批时一致。将实际提供给模型的记忆记入 Session 事件，避免后续编辑改变对历史请求的理解。[Hermes 记忆](https://hermesagent.com/docs/user-guide/features/memory)、[DSH 架构](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/architecture.zh.md)。
 
-可以用本地 `dsh-personal-context` 插件做试点。其源码已实现审批、来源与修订记录、适用条件和按需记忆检索。试点独立于发行版自带的配置档案。DSH 也已有工作区范围的实验性 Session 搜索组件，可用历史检索找依据，用已批准的记忆条目保留长期偏好和事实。[DSH Session 搜索](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/session-search/README.zh.md)、[DSH MCP 记忆](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/user/guide/mcp-memory.zh.md)。
+可以用本地 `dsh-plugin-agent-plus` 插件做试点。其源码已实现审批、来源与修订记录、适用条件和按需记忆检索。试点独立于发行版自带的配置档案。DSH 也已有工作区范围的实验性 Session 搜索组件，可用历史检索找依据，用已批准的记忆条目保留长期偏好和事实。[DSH Session 搜索](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/session-search/README.zh.md)、[DSH MCP 记忆](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/user/guide/mcp-memory.zh.md)。
 
 个人上下文插件试点为同一配置档案的会话共用每日模型请求额度。启用后，两轮显式纠正可以提前触发复盘。审批列表继续记录提议采纳、重复与模型用量。
 

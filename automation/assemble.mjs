@@ -47,7 +47,7 @@ for (const [name, modulePath] of shippedPackages) {
   }
   if (name === 'schedule') {
     // Reuse the input error class that the stock reminder tools catch.
-    manifest.name = 'dsh-personal-context-schedule-host'
+    manifest.name = 'dsh-plugin-agent-plus-schedule-host'
     const errorClass = /^var ScheduleInputError = class extends Error \{[\s\S]*?^\};\n/m
     const service = readBundle('index.js')
     if (!errorClass.test(service)) throw new Error('The bundled ScheduleInputError declaration changed.')

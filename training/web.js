@@ -10,7 +10,7 @@ const input = z.object({
 })
 
 /** Extend the Host's authenticated session-log export with a training download. */
-export function installTrainingExport(ctx) {
+export function installTrainingExport(ctx, enabled = () => true) {
   ctx.inject(['connection', 'pluginPackages', 'sessions', 'sessionPersistence'], (scope) => {
     const anchor = pathToFileURL(join(scope.profileContext.dir, 'package.json')).href
     const load = name => {
@@ -24,6 +24,7 @@ export function installTrainingExport(ctx) {
       methods: ['GET'],
       requestBody: 'buffered',
       async fetch(request) {
+        if (!enabled()) return new Response('Training export is disabled in Agent Plus.', { status: 403 })
         const params = input.safeParse(Object.fromEntries(new URL(request.url).searchParams))
         if (!params.success) return new Response('Invalid Session or training format.', { status: 400 })
         const { sessionId, format } = params.data

@@ -6,7 +6,7 @@ description: "Compare DeepSeek Harness and Hermes Agent and prioritize improveme
 
 English | [中文](hermes-agent-comparison.zh.md)
 
-The DSH column includes task run history, script tasks, and IM delivery supplied by the `dsh-personal-context` plugin on DSH 0.2.3-alpha.4. [Plugin automation guide](automation.md).
+The DSH column includes task run history, script tasks, and IM delivery supplied by the `dsh-plugin-agent-plus` plugin on DSH 0.2.3-alpha.4. [Plugin automation guide](automation.md).
 
 ## Summary
 
@@ -59,7 +59,7 @@ P0 is the first implementation tranche. P1 builds on it, and P2 follows after re
 
 Hermes keeps a small session-start memory snapshot and lets the agent search prior conversations on demand. It also supports staging writes and shows learning history. DSH can start with user-approved preferences scoped to the current profile and project knowledge scoped to its workspace. Keep only a small set of approved, generally applicable entries in the new Session's initial context. Retrieve project-specific entries by relevance and applicability, with source and revision visible for review. Apply a replacement or deletion only if the reviewed entry still matches. Record the memory actually supplied to the model in Session events so a later edit cannot alter what the prior request appears to have seen. [Hermes memory](https://hermesagent.com/docs/user-guide/features/memory), [DSH architecture](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/architecture.md).
 
-Use the local `dsh-personal-context` plugin as a pilot for this proposal. Its source already implements approval, source and revision tracking, applicability conditions, and on-demand memory search. Keep that pilot separate from the shipped profiles. For historical evidence, DSH already has an experimental workspace-scoped Session search bundle. Use history retrieval to find supporting evidence and the approved memory store to supply durable preferences and facts. [DSH Session search](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/session-search/README.md), [DSH MCP memory](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/user/guide/mcp-memory.md).
+Use the local `dsh-plugin-agent-plus` plugin as a pilot for this proposal. Its source already implements approval, source and revision tracking, applicability conditions, and on-demand memory search. Keep that pilot separate from the shipped profiles. For historical evidence, DSH already has an experimental workspace-scoped Session search bundle. Use history retrieval to find supporting evidence and the approved memory store to supply durable preferences and facts. [DSH Session search](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/session-search/README.md), [DSH MCP memory](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/docs/user/guide/mcp-memory.md).
 
 The personal-context pilot also supports a daily request budget shared across its sessions and an opt-in early review after two explicit corrections. It continues to record acceptance, duplicate proposals and reported model usage.
 

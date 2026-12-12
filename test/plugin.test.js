@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { featureSettings, scheduleImEnabled } from '../lib/feature-settings.js'
 import { apply } from '../lib/index.js'
 import { missingManagedInput } from '../lib/managed-agents.js'
 
@@ -421,6 +422,28 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const alternative = agents.get((await open(alt)).sessionId)
   assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*Use memory_search/)
 
+  const fixedB = agents.get(newFixed.sessionId)
+  const editModel = (version, model, extra = {}) => request({ action: 'edit', id: right.id,
+    version, name: 'B', role: 'B角色', enabled: true, model, ...extra })
+  const custom = { provider: 'test', model: 'custom', reasoningEffort: 'high' }
+  const defaults = { provider: 'test', model: 'current-default' }
+  const changed = await editModel(afterReplace.version, custom)
+  assert.deepEqual(fixedB.model.current(), custom)
+  const missing = await host.request('agents', { action: 'edit', id: right.id, version: changed.version,
+    name: 'B', role: 'B角色', enabled: true, model: null })
+  assert.equal(missing.status, 400)
+  assert.deepEqual(fixedB.model.current(), custom)
+  services.agentDefaultModel = { currentSelection: () => defaults }
+  const cleared = await editModel(changed.version, null)
+  const detail = await request({ action: 'detail', id: right.id })
+  assert.equal(detail.model, null)
+  assert.deepEqual(detail.currentModel, defaults)
+  fixedB.model.select(custom)
+  const renamed = await editModel(cleared.version, null, { name: 'B2' })
+  assert.deepEqual(fixedB.model.current(), custom)
+  await editModel(renamed.version, null, { resetModel: true })
+  assert.deepEqual(fixedB.model.current(), defaults)
+
   const pinned = host.assemble(agentA, new AbortController().signal)
   agentA.session.recordSystem(pinned)
   const update = await host.propose(agentA.session, 'refresh-only-980')
@@ -447,4 +470,61 @@ test('interrupted claims are reconciled from durable splices and ignore resumed 
   assert.equal(missingManagedInput([...log, append], [], {}), false)
   assert.equal(missingManagedInput(log, [], { input: { content: [] } }), false)
   assert.equal(missingManagedInput([append, start, { ...claim, data: { ...claim.data, outcome: 'canceled' } }, end], [], {}), false)
+})
+
+test('Agent Plus switches persist independently, reuse tool search and preserve locked snapshots', async t => {
+  const host = await mount(t)
+  const original = session('before', personalPreset)
+  const signal = new AbortController().signal
+  const pinned = host.prompt(original, signal)
+  await host.step(original, signal)
+  const state = async () => (await host.request('settings')).json()
+  const toggle = async (key, enabled) => {
+    const response = await host.request('settings', { key, enabled })
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).values[key], enabled)
+  }
+  const initial = await state()
+  assert.equal(Object.keys(initial.values).length, 14)
+  assert.equal(initial.values.reviewEnabled, true)
+  assert.equal(initial.values.skillReviewEnabled, false)
+  assert.equal(initial.values.reviewCorrectionTrigger, false)
+  assert.equal((await host.request('settings', { key: 'unknown', enabled: true })).status, 400)
+  assert.equal((await host.request('settings', { key: 'soul', enabled: 1 })).status, 400)
+  assert.equal((await host.request('settings', { key: 'user', enabled: false }, { 'content-type': 'text/plain' })).status, 415)
+  await toggle('memory', false)
+  await toggle('user', false)
+  assert.equal(host.prompt(original), pinned)
+  const current = session('after', personalPreset)
+  assert.match(host.prompt(current), /Soul 文本/)
+  assert.doesNotMatch(host.prompt(current), /初始记忆|User 文本/)
+  await toggle('soul', false)
+  assert.equal(host.prompt(current), '')
+  assert.equal((await (await host.request('files')).json()).values.memory, '初始记忆')
+  await toggle('memoryWrite', false)
+  assert.equal((await host.propose(current, 'blocked')).success, false)
+  await toggle('memorySearch', false)
+  assert.ok((await host.runTool(current, 'memory_search', { query: '初始' })).error)
+  await toggle('learn', false)
+  assert.equal(host.skills.has('learn'), false)
+  await toggle('learn', true)
+  assert.ok(host.skills.has('learn'))
+  await toggle('toolSearchEnabled', true)
+  assert.equal((await (await host.request('tool-search')).json()).enabled, true)
+  await host.request('tool-search', { enabled: false })
+  assert.equal((await state()).values.toolSearchEnabled, false)
+  await toggle('reviewEnabled', false)
+  await toggle('skillReviewEnabled', true)
+  assert.equal((await (await host.request('approvals')).json()).review.enabled, false)
+  assert.equal((await (await host.request('skills')).json()).review.enabled, true)
+  await toggle('scheduleIm', false)
+  assert.equal(scheduleImEnabled(host.dir), false)
+  await toggle('trainingExport', false)
+  assert.equal((await host.request('training')).status, 403)
+  const restored = featureSettings(host.dir, { reviewEnabled: true, reviewCorrectionTrigger: true })
+  assert.equal(restored.enabled('reviewEnabled'), false)
+  assert.equal(restored.enabled('reviewCorrectionTrigger'), true)
+  assert.equal(restored.enabled('skillReviewEnabled'), true)
+  assert.ok(restored.since('skillReviewEnabled') > 0)
+  assert.equal(restored.enabled('soul'), false)
 })

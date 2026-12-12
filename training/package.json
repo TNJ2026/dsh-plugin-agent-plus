@@ -1,5 +1,5 @@
 {
-  "name": "dsh-personal-context-training",
+  "name": "dsh-plugin-agent-plus-training",
   "private": true,
   "type": "module",
   "dependencies": {
