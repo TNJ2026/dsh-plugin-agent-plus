@@ -1,6 +1,6 @@
 {
   "name": "dsh-personal-context",
-  "version": "0.14.2",
+  "version": "0.15.1",
   "description": "Edit Memory, Soul, and User and pin personal context per DeepSeek Harness conversation.",
   "type": "module",
   "main": "./lib/index.js",
@@ -21,7 +21,8 @@
     "docs",
     "skills",
     "automation",
-    "automation.patch.yml"
+    "automation.patch.yml",
+    "training"
   ],
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0-0"
@@ -41,7 +42,9 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
       ],
       "external": [
         "react"
