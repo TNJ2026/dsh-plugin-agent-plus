@@ -1,144 +1,96 @@
-# Agent Plus · 智能体增强
+# Agent Plus for DeepSeek Harness
 
-`dsh-plugin-agent-plus` 是一个 DeepSeek Harness 插件，集成长期记忆、个性化上下文、技能学习、工具搜索、多智能体协作、定时任务、IM 私聊和训练数据导出。
+**English** · [简体中文](README.zh-CN.md)
 
-## 功能设置
+Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and persistent agents to DeepSeek Harness (DSH). You can keep project knowledge separate from personal preferences, delegate work between agents, and reach an agent through a private message.
 
-打开「设置 → Agent Plus」或插件列表中的 Agent Plus 详情页。每项更改自动保存到当前 profile，无需重启。关闭功能不会删除文件、提议、私聊绑定或委派权限。
+[Installation](#installation) · [Settings](#settings) · [Memory](#long-term-memory) · [Agents](#managed-agents) · [Skills](#skills) · [Automation](#scheduled-tasks)
 
-| 分组 | 可独立开关的功能 |
-| --- | --- |
-| 新个人聊天 | 常驻记忆、助手风格、用户偏好。只影响之后首次发送消息的个人聊天，保留已有快照和智能体设定。 |
-| 记忆与复盘 | 记忆检索、聊天中的记忆提议、后台记忆复盘、纠正后提前复盘。关闭常驻记忆不会关闭检索。 |
-| 技能与工具 | 手动学习 `/learn`、后台技能提议、工具按需加载。 |
-| 协作与消息 | 智能体委派、智能体 IM 私聊、定时任务 IM 投递。关闭委派后仍会回传已提交任务的结果。关闭投递时，定时任务照常运行，未投递结果记为失败，重新开启后可手动重试。 |
-| 数据导出 | Web 训练数据导出。离线 CLI 不受影响。 |
+## Installation
 
-后台复盘关闭后不再启动新请求，已发出的请求可以完成。重新开启后从新轮次开始。手动审批仍然可用。开启 IM 开关不会自动授权机器人、配对私聊或添加任务路由。
+Use a packaged release or follow the [build instructions](automation/README.md) to assemble the automation runtime and run `npm pack` from the plugin directory.
 
-开关保存在当前 profile 的 `personal-context/agent-plus.json` 中，工具按需加载沿用原有存储，并与「个人上下文」页同步。页面中已保存的开关优先于 YAML 初始值。请求额度、工具匹配范围等高级参数仍由 YAML 配置。
+For the Web profile, install the local package with the DSH CLI.
 
-## 个人上下文
-
-新建对话时，在模式选择器选择「个人聊天」。只有此模式会将 Memory、Soul 和 User 注入系统提示词。
-
-个人聊天具备 DSH 0.2.2-rc.5 标准模式的工具，包括联网搜索、网页读取、文件读写、终端和子代理。各项工具沿用 DSH 的模型、权限和运行环境限制。
-
-打开一条「个人聊天」对话，在顶部「轨迹」后的「个人上下文」标签编辑 Memory、Soul 和 User。保存会更新当前 DSH profile 的新会话默认设置。
-
-在 Memory、Soul 和 User 标签页之间切换编辑。每个标签页的「保存」只写入该项，切换时会保留草稿。
-
-三个编辑区共用由最长内容决定的高度，切换标签时高度一致。
-
-- 个人聊天首次发送消息时保存自己的快照。已有个人聊天继续使用锁定的快照，修改后的文件用于新建的个人聊天。
-- 从旧版本升级时，其他模式会从下一次模型请求起移除旧版本注入的个人上下文。
-
-如果 DSH 隐藏了「轨迹」，「个人上下文」仍可打开。全新空白会话发出首条消息后，会显示对话顶部的标签栏。
-
-[DSH 与 Hermes Agent 功能对比](docs/hermes-agent-comparison.zh.md)记录了跨会话记忆、技能和定时任务的实现与优先级。
-
-## 长期智能体
-
-在侧栏打开「智能体」，选择一个已有工作区，填写名称和角色说明。可选用已配置的供应商 ID 和模型 ID。保存后打开固定会话，之后从面板再次打开会回到同一个会话。
-
-- 模型设置与固定会话当前模型分开显示。清空自定义模型字段，或点击「恢复默认模型」后保存，固定会话将切换到此时的配置档案默认模型。已有辅助会话维持各自的模型选择。
-- 智能体的记忆单独存放。「个人上下文」的审批卡片标出所属智能体。批准后可以在该智能体的固定会话中用 `memory_search` 召回。
-- 角色说明和常驻记忆按会话快照加载。修改后可在面板或「个人上下文」选择「下次请求应用角色与记忆」。
-- 从面板创建一次性或按间隔重复的定时任务，结果进入固定会话。任务详情可查看运行结果和投递状态，编辑和暂停沿用宿主的任务管理器。
-- 停用后可以从工作区查看固定会话，继续检索已批准的记忆。重新启用后可以继续提交记忆提议。
-
-可以新建辅助会话，或关联同一工作区中采用相同 Preset 的未使用、未分叉会话。辅助会话使用该智能体的已审批记忆，`agent_session_search` 可按关键词查找它自己的会话记录。新建智能体时可以选择其他可用的 Preset。
-
-更换固定会话会创建一个新会话，旧会话保留为辅助会话。任务继续指向原会话，直到在辅助会话下逐项迁移。迁移后仍可从任务记录打开原来的运行会话。
-
-记忆和会话的模型检索范围按智能体区分。同一工作区的智能体依然共享终端和文件访问能力。[长期智能体实现方案](docs/managed-agents-plan.zh.md)
-
-## 智能体之间委派
-
-先在接收方的「智能体委派 → 委派权限」开启接收，再在发起方的权限里选择该目标并保存。双方的固定会话就绪后，可从发起方填写任务并发送。模型也可以使用 `agent_delegation_targets` 查询授权目标、使用 `agent_delegate` 发送任务，并通过 `agent_delegation_status` 查询状态。
-
-委派面板显示请求 ID、执行轮次、执行状态和回传状态。可归属于该任务的最终回复会自动进入发起会话；排队期间修改过任务内容、混入其他输入或执行失败时，只回传状态。投递或回执结果待核对时，插件按 1、2、4、8、16、32 秒的间隔自动核对，之后可点击「重新核对」查询会话记录，不会重发原消息。
-
-接收任务和结果回执的轮次限制为一跳。这些轮次不能提交记忆提议，也不参与记忆和技能复盘。委派消息不作为用户原话。
-
-## 从 IM 私聊使用智能体
-
-启用与当前 DSH 兼容的 IM 插件，并把机器人私聊配置为允许当前发送者且可回信的来源。打开智能体的固定会话，在「智能体 → IM 私聊入口」生成配对码，并在 10 分钟内把完整的 `/agent.bind …` 命令发给该机器人。一个私聊只能绑定一个智能体，一个智能体只能绑定一个私聊。已有 IM 托管会话的私聊不能再绑定。
-
-配对后，发给机器人的普通文本进入该智能体当前的固定会话，每条最多 6000 字符。能归属到原消息的最终回复会引用原消息发回。如果在桌面端编辑了排队中的消息，回复只留在会话内。面板显示最近十条处理状态，可打开执行会话，也可解除绑定。平台未确认回信时，请在原私聊核对，插件不会自动重发。
-
-## 将已验证的流程保存为技能
-
-发送 `/learn` 并说明要保存的流程。助手会先展示完整草稿或改动，以及要写入的路径。确认后才会写入技能文件。默认保存到当前项目，只有明确选择个人范围时才使用个人技能目录。
-
-## 后台技能提议
-
-开启后，「个人聊天」里一轮对话正常完成、且至少调用了 5 次工具时，插件会在后台复盘这一轮，判断是否形成了值得复用的多步流程。每轮最多提出一项：新建技能，或对已有的可编辑技能（项目或个人技能目录中的文件）给出完整修订。
-
-在「个人上下文」展开「技能提议」，查看技能名称、说明、提议理由、来源会话、用户原话和完整内容。新技能可选择「保存到项目」（`<项目根目录>/.dsh/skills/<名称>/SKILL.md`，项目根目录是会话目录向上最近的 Git 仓库）或「保存为个人技能」（默认 `~/.dsh/skills/<名称>/SKILL.md`）。会话没有本地工作区时只能保存为个人技能。批准前不会写入任何文件。同名文件已存在时不会覆盖；更新提议在请求模型前记录文件版本，入队和批准时都会核对。文件保持一致时才会写入，否则需要拒绝后等待新的提议。
-
-复盘看到的技能目录来自当前工作区。与已有技能同名的新建提议记为重复，指向自带、运行时或自定义目录技能的更新提议不会入队。同一轮只复盘一次，模型请求失败会在下一轮对话完成时重试，同一轮最多尝试 3 次。
-
-后台技能提议默认关闭。可在「设置 → Agent Plus」开启，或在当前 profile 的 `cordis.patch.yml` 中设置初始值。
-
-```yaml
-- id: dsh-plugin-agent-plus
-  config:
-    skillReviewEnabled: true
-    skillReviewMinToolCalls: 5
-    skillReviewDailyRequestLimit: 4
-    skillReviewMaxInputBytes: 65536
-    skillReviewMaxOutputTokens: 2000
-    personalSkillDir: ''
+```sh
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.16.1.tgz
 ```
 
-技能复盘使用该会话的模型，额度、统计与记忆复盘分开计算，统计口径相同。`personalSkillDir` 为空时使用 `$DSH_HOME/skills` 或 `~/.dsh/skills`；如果 DSH 的 `skill-filesystem` 配置了其他 `dshHome`，请把这里设为相同的技能目录，保存后新会话才能发现该技能。
+For Desktop, install the same package through the plugin manager or use the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation.
 
-## 工具按需加载
+**Upgrading from `dsh-personal-context`?** Disable the old plugin first to avoid registering tools and routes twice. If you customized its entry in your profile's `cordis.patch.yml`, change the entry ID to `dsh-plugin-agent-plus`. Your personal files, session preset, storage identifiers, and API paths stay the same.
 
-接入很多 MCP 服务器后，每次请求都要携带全部工具定义。开启「工具按需加载」后，新的个人聊天会话不再预先声明 MCP 工具（默认匹配 `mcp__*`），系统提示词中只列出它们的名称和一行说明；模型调用 `tool_search` 按用途或名称查找，找到的工具从下一步起加入工具列表，并写入会话记录。提前直接调用尚未加入的工具会被拒绝。
+## Quick start
 
-此功能需要 DSH 0.2.3-alpha.4 或更高版本；在更早的版本上开关显示为不可用，所有工具照常声明。在「个人上下文」中切换「工具按需加载」开关。开关只影响之后新建的个人聊天会话：每个会话在首次运行时锁定当时的状态，重启或恢复后保持不变；开关上线前已开始的会话保持全部声明。找到的工具在该会话内一直可用。
+1. Open **Settings → Agent Plus** to choose which features to enable. The Chinese labels below match the plugin interface.
+2. Start a **Personal Chat** (个人聊天) and send a message. Open **Personal Context** (个人上下文) in the tabs above the conversation.
+3. Add a preference to **User**, such as “Use metric units,” and save it. Start another Personal Chat to see the change. Each chat takes a snapshot when you send its first message.
+4. To keep a project convention available across chats, ask the assistant to remember it. Check the workspace on the approval card before approving the change.
 
-默认关闭。可在当前 profile 的 `cordis.patch.yml` 中修改匹配范围和初始状态，以下为默认值：
+## Settings
 
-```yaml
-- id: dsh-plugin-agent-plus
-  config:
-    toolSearchEnabled: false
-    toolSearchTools: ['mcp__*']
-    toolSearchDisclosure: summary
-    toolSearchMaxResults: 5
-    toolSearchSummaryMaxLength: 120
-```
+Open **Settings → Agent Plus** or the Agent Plus details page in the plugin list. Switches save automatically to the current profile and take effect without a restart. Turning a feature off preserves files, pending proposals, chat bindings, and delegation permissions.
 
-`toolSearchEnabled` 只是尚未切换过开关时的初始状态，面板中的选择优先。`toolSearchTools` 是工具名模式，`*` 匹配任意字符。`toolSearchDisclosure` 为 `summary` 时列出名称和一行说明，为 `name` 时只列名称，为 `none` 时不列出，模型只能通过搜索发现。`toolSearchMaxResults` 是一次搜索最多加入的工具数，`toolSearchSummaryMaxLength` 是说明的最大字符数。
+| Group | Controls | What changes |
+| --- | --- | --- |
+| New Personal Chats | Memory, Soul, User | Changes apply when a chat takes its first snapshot. Existing snapshots and managed agent settings stay intact. |
+| Memory and review | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
+| Skills and tools | Manual learning with `/learn`, background skill suggestions, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
+| Collaboration and messaging | Agent delegation, private IM chats, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
+| Data export | Web training data export | The offline CLI remains available. |
 
-搜索不会改变系统提示词，新加入的工具追加在工具列表末尾，之前的请求前缀仍可命中缓存；每次搜索会多一轮模型往返。使用程序化工具调用（PTC）的会话不启用此功能，并在日志中记录原因。被延迟工具自带的使用说明在加入前仍会出现在系统提示词中。
+Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Enabling IM features still requires you to authorize a bot, pair a private chat, or configure a task destination as appropriate.
 
-## 训练数据导出与批跑
+Switches are stored in `personal-context/agent-plus.json` under the current profile. On-demand tool loading uses its existing store and stays in sync with the Personal Context panel. Saved choices override YAML defaults. Configure request limits and tool patterns in `cordis.patch.yml`.
 
-将已保存会话导出为 SFT 或原生模型请求轨迹，或通过 SDK 批量运行提示词并保存压缩数据。[使用说明](docs/training.zh.md)。
+## Personal context
 
-## 定时任务
+The Personal Chat preset adds three sections to the system prompt. Each has its own editor and file under the current profile.
 
-在 DSH 0.2.3-alpha.4 上启用插件后，原「定时任务」页面会显示运行状态、结果和可打开的链接。可配置免模型的 Bash 脚本任务和会话任务的 IM 投递。其他 DSH 版本继续使用宿主自带的任务功能。配置说明见[定时任务的运行记录](docs/automation.zh.md)。
+| Tab | Purpose | File |
+| --- | --- | --- |
+| Soul | Assistant style and behavior | `personal-context/SOUL.md` |
+| User | Your background and preferences | `personal-context/USER.md` |
+| Memory | Facts to include in each new chat | `personal-context/MEMORY.md` |
 
-## 对话中的自动记忆
+Personal Chat includes the tools from DSH 0.2.2-rc.5 Standard mode, including web search, page retrieval, file access, terminal commands, and subagents. Availability depends on the model, host permissions, and runtime.
 
-「个人聊天」的助手可以调用 `memory`，为 `MEMORY.md` 和 `USER.md` 提交新增、替换和删除提议。默认每累计 10 轮正常完成的个人聊天，后台也会复盘这一批对话并提交长期记忆的新增或修正提议。
+The **Personal Context** tab appears after **Trace** (轨迹) and remains available if DSH hides Trace. In a blank conversation, the tab bar appears after the first message. Switching tabs preserves drafts. The editors share the height of the longest entry, and **Save** writes only the selected tab.
 
-复盘按会话顺序处理。读取会话失败后，下一次正常完成对话时会从未完成的批次继续。同一批次最多请求模型 3 次，仍失败就记录日志并继续处理后续批次。正常退出中止的请求会退回尝试次数。模型会参考常驻记忆及最多 12 条按需记忆，优先查看和当前批次相关的条目，以识别重复内容和更正。
+At first launch, Agent Plus creates missing Markdown files from the old YAML values and keeps the YAML as a backup. Existing Markdown files take precedence. You can edit the files externally and reopen the panel or refocus the window to see changes.
 
-模型返回的有效提议会保存下来。入队中断后，插件启动时和运行期间每小时都会自动续办，无需给原会话发消息，也无需再次调用模型。入队最多尝试 3 次，待入队提议在 7 天后过期。恢复时会按最新文件重新校验新增提议，替换提议还要求原条目未变。已经入队的提议会一直保留，直到用户处理。
+At the first message, the plugin reads the latest files from disk and saves a snapshot under the session ID in DSH storage. It appends nonempty sections in Soul, User, Memory order. Existing chats keep their snapshots. After an upgrade, other presets drop any personal context injected by older versions on their next model request.
 
-在「个人上下文」展开「记忆写入审批」，查看提议来源、目标文件和变更内容。批准后才写入 Markdown，拒绝会移除提议。待审批列表会跨重启保留。编辑器的「保存」可以直接保存手动修改，`SOUL.md` 由用户维护。
+## Long-term memory
 
-通过审批写入的条目用单独一行的 `§` 分隔。`MEMORY.md` 的工具写入上限为 2,200 字符，`USER.md` 为 1,375 字符。批准时会检查当前文件，原条目已变化的提议需要重新确认。新建个人聊天首次发送时会读取批准后的内容，已有会话继续使用自己的快照。
+In Personal Chat, the assistant can call `memory` to propose additions, replacements, or deletions in `MEMORY.md` and `USER.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
 
-### 后台复盘设置与统计
+**Only approved proposals change the files.** Pending proposals survive restarts. Rejecting a proposal removes it. Manual edits save immediately, and you control `SOUL.md` directly.
 
-在当前 profile 的 `cordis.patch.yml` 中，可覆盖 `dsh-plugin-agent-plus` 插件的配置。以下为默认值。
+The plugin separates approved entries with a line containing `§`. Tool writes are limited to 2,200 characters for `MEMORY.md` and 1,375 for `USER.md`. The plugin checks the current file at approval time and asks for confirmation again if the original entry has changed. Entry IDs, sources, and revision summaries are stored in Markdown comments.
+
+### Profile and workspace scope
+
+| Scope | When to use it | How the assistant recalls it |
+| --- | --- | --- |
+| Profile | Preferences and facts shared across Personal Chats in a profile | Up to 2,200 characters of always-loaded Memory enter the initial snapshot. On-demand entries, including legacy entries in `MEMORY.md`, are searchable across the profile. |
+| Workspace | Project conventions and lessons, up to 1,200 characters per entry | On-demand search within the same workspace. This is the default for new on-demand entries. |
+
+DSH identifies the workspace from the session's original local directory and resolves directory aliases. Changing a tool's working directory leaves the scope intact. Sessions without a resolvable local directory can only use profile memory.
+
+Ask the assistant to use `memory_search` in another chat in the same workspace. A search returns up to five matches with IDs, scopes, excerpts, applicability conditions, and available sources. Use the ID and scope to replace or delete an entry. Background review has access to profile memory and the current workspace's memory.
+
+Workspace entries live in `personal-context/workspaces/` under the profile. They enter the conversation as tool results when retrieved. Editing or deleting them affects future searches. The Memory editor shows always-loaded entries. Use chat to find and change on-demand entries. Older plugin versions cannot read stores with pending workspace proposals.
+
+### Background memory review
+
+By default, the plugin reviews every 10 successfully completed Personal Chat turns for durable facts and corrections. It checks always-loaded memory and up to 12 on-demand entries, prioritizing relevant ones to catch duplicates and corrections.
+
+Reviews run in session order. If reading a session fails, the next completed turn resumes the unfinished batch. After three failed model requests, the plugin logs the failure and moves on. A graceful shutdown refunds the interrupted attempt.
+
+If the plugin saves a proposal but stops before adding it to the approval queue, it resumes at startup and checks hourly without another model call or message. It attempts to queue a proposal up to three times over seven days. Recovery checks additions against the latest file and verifies that replacement targets are unchanged. Once queued, proposals stay until you act on them.
+
+These are the defaults in the current profile's `cordis.patch.yml`.
 
 ```yaml
 - id: dsh-plugin-agent-plus
@@ -151,39 +103,120 @@
     reviewCorrectionTrigger: false
 ```
 
-关闭 `reviewEnabled` 后暂停新的复盘模型请求，已生成的待入队提议仍会完成恢复，人工提议与审批仍可使用。输入上限按复盘提示与消息正文的 UTF-8 字节计算，过长时缩短对话和已有记忆的摘录。输出上限以 token 传给模型提供方。
+With `reviewEnabled` off, recovery and manual proposals and approvals remain available. Input limits count UTF-8 bytes in the review prompt and message text. The plugin shortens conversation and memory excerpts as needed. The provider receives the output limit in tokens.
 
-每日模型请求额度按 UTC 日期计算，在发起请求前持久化计数，失败请求也占用额度。达到上限后保留未复盘的轮次，在额度恢复后的下一次个人聊天完成时继续。将 `reviewCorrectionTrigger` 设为 `true` 后，两轮带有“纠正：”“更正：”或 `Correction:` 开头的用户消息会提前触发一个复盘批次。复盘仍需审批。
+Daily quotas reset at midnight UTC. Each request counts before dispatch, including failed requests. Once the quota resets, the next completed Personal Chat turn resumes pending work. With `reviewCorrectionTrigger` enabled, two turns with user messages starting with `Correction:`, `纠正：`, or `更正：` trigger an early review. The same approval process applies.
 
-「记忆写入审批」中显示当前 profile 最近 30 天的后台复盘统计。采纳率以已批准和已拒绝的提议为分母。重复率以通过格式校验且已处理的候选为分母，统计与已有条目或待审批提议重复而未入队的候选。手工聊天提议和升级前的记录不计入统计。用量只累计模型提供方回报的输入、缓存读写和输出 token，并显示有用量记录的请求数。
+The approvals panel shows 30 days of statistics for the current profile. The acceptance rate covers approved and rejected proposals. The duplicate rate covers validated, processed candidates that matched existing entries or pending proposals. Statistics exclude manual proposals and records from before the upgrade. Token totals include only provider-reported input, cache reads, cache writes, and output. The panel shows how many requests reported usage.
 
-### 记忆作用范围
+### Search past conversations
 
-- **配置档案记忆**供当前 profile 的个人聊天使用。常驻 Memory 在新会话首次发送时载入，最多 2,200 个字符。配置档案记忆也可以设为按需。升级前保存在 `MEMORY.md` 的按需条目继续按配置档案范围检索。
-- **工作区记忆**用于项目事实和经验，每条最多 1,200 个字符，只在同一个工作区内按需检索。新建按需条目默认使用工作区范围。宿主根据会话创建时的本地目录绑定工作区，并解析目录别名。工具执行目录的变化不会改变记忆范围。无法解析本地目录的会话只能使用配置档案记忆。
+Ask “Can you find the backup plan we discussed earlier?” Personal Chat can use DSH's `session_search` to find previous conversations in the same working directory and inspect the context around a match. The profile's local `session-search.sqlite` index opens on the first query. Results enter the chat as tool output, leaving the initial snapshot intact.
 
-在工作区的个人聊天里，可以让助手记住某个项目约定。审批卡片显示目标工作区，批准后才生效。之后在同一工作区的新会话里用 `memory_search` 按关键词查找。搜索最多返回五项，包括条目 ID、作用范围、摘录、适用条件与可用来源。替换或删除时使用检索结果中的条目 ID 和作用范围。后台复盘也只能读取当前会话所在工作区的项目记忆，以及配置档案记忆。
+## Managed agents
 
-工作区记忆存放在当前 profile 的 `personal-context/workspaces/`，与常驻 Memory 分开。会话提示词不载入这些文件。检索内容通过工具结果进入当前会话记录，编辑或删除记忆只影响后续检索。工作区审批提议包含目标目录，旧版插件无法读取含有这类待审批项的存储。
+Open **Agents** (智能体) in the sidebar. Select an existing workspace, enter a name and role, and optionally specify a configured provider ID and model ID. Save and open the agent's primary conversation. The panel returns you to that conversation each time.
 
-审批卡片会显示可核验的用户原话、会话和消息标识，以及助手提出的适用条件。条目 ID、来源和修订摘要保存在 `MEMORY.md` 的注释里。页面上的 Memory 编辑区显示常驻条目，按需条目通过聊天查找和发起修改。
+- **Models.** The panel shows the configured model and the primary conversation's current model separately. Clear the custom fields or select **Restore default model** and save to apply the profile's current default. Auxiliary conversations keep their own models.
+- **Memory.** Each agent has its own memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** in the agent panel or Personal Context.
+- **Tasks.** Create a one-time or recurring task from the panel. Results go to the primary conversation. Task details show results and delivery status. Use the host task manager to edit or pause tasks.
+- **Disabled agents.** You can still open the primary conversation from the workspace and search approved memory. Re-enable the agent to submit new proposals.
 
-## 查找历史聊天
+You can choose an available preset when creating an agent. Create auxiliary conversations or attach an unused, unforked conversation in the same workspace with the same preset. Auxiliary conversations share the agent's approved memory. The agent can search its own history with `agent_session_search`.
 
-「个人聊天」可以通过 DSH 自带的 `session_search` 搜索相同工作目录里的旧会话，并在需要时查阅命中的上下文。例如可以问「找一下我们以前聊过的备份方案」。首次查询才打开当前 profile 的本地 `session-search.sqlite` 索引。搜索结果随工具调用返回，当前会话的记忆快照仍然固定。
+Replacing the primary conversation creates a new one and keeps the previous one as an auxiliary conversation. Tasks continue to target the old conversation until you move them individually from its panel. Past runs still link to their original conversations.
 
-## 本地安装
+Memory and conversation searches are scoped to each agent. Agents in the same workspace share file and terminal access. See the [managed agents design notes in Chinese](docs/managed-agents-plan.zh.md).
 
-从旧包 `dsh-personal-context` 升级时，先停用旧插件，避免两个插件同时注册相同的工具和路由。若在 profile 的 `cordis.patch.yml` 中自定义过插件配置，将对应的 `id` 改为 `dsh-plugin-agent-plus`。原有个人文件目录、会话 Preset、存储标识和 API 路径保持不变。
+### Delegate work between agents
 
-使用已打包的安装包，或按构建说明生成定时任务组件后在插件目录运行 `npm pack`。[打包说明](automation/README.md)。
+1. On the receiving agent, open **Agent delegation → Permissions** and allow incoming tasks.
+2. On the sending agent, select the recipient in its permissions and save.
+3. Once both primary conversations are ready, enter a task in the sender's panel and send it.
 
-```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.16.1.tgz
+The model can list authorized targets with `agent_delegation_targets`, submit a task with `agent_delegate`, and check progress with `agent_delegation_status`.
+
+The panel shows the request ID, execution turn, task status, and return status. A final reply attributable to the task goes back to the originating conversation. Only the status returns if the queued task was edited, other input was mixed in, or execution failed. For uncertain delivery or acknowledgment, the plugin checks again after intervals of 1, 2, 4, 8, 16, and 32 seconds. **Check again** inspects the conversation history without resending the message.
+
+Delegation is limited to one hop. Turns that receive tasks or results cannot submit memory proposals and are excluded from memory and skill review. Delegated messages are excluded from user quotations.
+
+### Use an agent through private messages
+
+Enable an IM plugin compatible with your DSH version. Configure a private bot chat that allows the sender and supports replies. In the agent's primary conversation, open **Agent → Private IM** (智能体 → IM 私聊入口). Generate a pairing code and send the complete `/agent.bind …` command to the bot within 10 minutes.
+
+Each private chat pairs with one agent and each agent with one private chat. A chat already managed by an IM session cannot be paired.
+
+After pairing, ordinary text messages of up to 6,000 characters enter the agent's current primary conversation. When the plugin can attribute a final answer to the message, it replies to that message in the private chat. Editing a queued message on Desktop keeps the reply in DSH. The panel shows the latest ten processing statuses, links to the execution conversations, and an option to unpair. Check the original chat if the platform does not confirm delivery. The plugin avoids automatic resends.
+
+## Skills
+
+### Save a verified workflow
+
+Send `/learn` and describe the workflow. The assistant shows the full draft or diff and the destination path before asking for approval. Skills default to the current project. Choose personal scope explicitly to make a skill available across projects.
+
+### Background skill suggestions
+
+When enabled, the plugin reviews a successfully completed Personal Chat turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
+
+Open **Skill suggestions** (技能提议) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
+
+| Destination | Default path |
+| --- | --- |
+| Project | `<project-root>/.dsh/skills/<name>/SKILL.md`, under the nearest enclosing Git repository |
+| Personal | `~/.dsh/skills/<name>/SKILL.md` |
+
+Sessions without a local workspace can save only personal skills. Files are written after approval. New skills never overwrite an existing file. For revisions, the plugin records the file version before contacting the model and checks it again at queue time and approval. If the file changed, reject the proposal and wait for a fresh one.
+
+The reviewer uses the current workspace's skill catalog. It counts new proposals with existing names as duplicates and skips revisions to built-in, runtime, and custom-directory skills. Each eligible turn is reviewed once. Failed model calls retry on the next completed turn, up to three attempts per source turn.
+
+Background suggestions are off by default. Enable them in **Settings → Agent Plus** or use the following example in `cordis.patch.yml`.
+
+```yaml
+- id: dsh-plugin-agent-plus
+  config:
+    skillReviewEnabled: true
+    skillReviewMinToolCalls: 5
+    skillReviewDailyRequestLimit: 4
+    skillReviewMaxInputBytes: 65536
+    skillReviewMaxOutputTokens: 2000
+    personalSkillDir: ''
 ```
 
-使用 Desktop 时，在 Desktop 的插件管理中安装这份包，或使用 Desktop 随附的 DSH CLI 把包安装到 desktop profile。安装后重新打开相应的 DSH 界面。
+Skill review uses the session's model. It has its own quota and statistics, measured the same way as memory review. An empty `personalSkillDir` resolves to `$DSH_HOME/skills` or `~/.dsh/skills`. If DSH's `skill-filesystem` uses a custom `dshHome`, point this setting to the corresponding skills directory so new sessions discover saved skills.
 
-Memory、Soul、User 分别写入当前 profile 的 `personal-context/MEMORY.md`、`personal-context/SOUL.md`、`personal-context/USER.md`。第一次启动时，插件用旧的 YAML 内容建立尚不存在的文件，已有 Markdown 文件优先。旧 YAML 保留作备份。
+## On-demand tool loading
 
-可用外部编辑器修改 Markdown。重新打开页面或切回窗口时可以看到文件里的内容。新会话锁定时会读取磁盘上的最新内容。快照按会话 ID 写入 DSH 的持久化存储，生效时按 Soul、User、Memory 的顺序附加非空文本。
+With many MCP servers, sending every tool definition on each request can consume a large part of the context window. Enable **On-demand tool loading** (工具按需加载) to give new Personal Chats a short catalog of matching tools. By default, this includes the names and one-line summaries of tools matching `mcp__*`.
+
+The model calls `tool_search` by name or purpose. Matching tools become available on the next step and stay available for the session. The conversation records the discovery. Calls to tools that have yet to be loaded are rejected.
+
+This option requires DSH 0.2.3-alpha.4 or later within the supported versions. Earlier hosts declare all tools and disable the switch. Each Personal Chat locks its setting on first use, including across restarts and restores. Sessions that predate this feature keep the full tool list.
+
+These are the defaults in `cordis.patch.yml`.
+
+```yaml
+- id: dsh-plugin-agent-plus
+  config:
+    toolSearchEnabled: false
+    toolSearchTools: ['mcp__*']
+    toolSearchDisclosure: summary
+    toolSearchMaxResults: 5
+    toolSearchSummaryMaxLength: 120
+```
+
+- `toolSearchEnabled` supplies the initial value until you save a choice in the UI.
+- `toolSearchTools` accepts tool name patterns. An asterisk matches any sequence of characters.
+- `toolSearchDisclosure` controls the catalog. Use `summary` for names and descriptions, `name` for names alone, or `none` for search-only discovery.
+- `toolSearchMaxResults` caps the number of tools added per search. `toolSearchSummaryMaxLength` limits each description in characters.
+
+Each search adds a model round trip. New tools are appended to the list, keeping the system prompt and earlier request prefix stable for caching. Tool-specific instructions can still appear in the prompt before discovery. Sessions with Programmatic Tool Calling (PTC) keep the full tool list and log the reason.
+
+## Scheduled tasks
+
+On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, and links. You can configure approved Bash scripts that run without a model and send conversation task results to IM. Other versions, including **0.3.0-alpha.1**, use DSH's built-in scheduler. See [scheduled task runs](docs/automation.md) for configuration.
+
+## Training data export and batch runs
+
+Export saved conversations as supervised fine-tuning (SFT) examples or native model request traces. You can also run prompts in batches through the SDK and save compressed datasets. See [training exports and SDK batches](docs/training.md).
+
+For a comparison of cross-session memory, skills, and scheduling, see [DSH and Hermes Agent](docs/hermes-agent-comparison.md).
