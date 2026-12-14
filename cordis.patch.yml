@@ -6,6 +6,13 @@
 - insert:
     - id: dsh-plugin-agent-plus
       name: dsh-plugin-agent-plus
+      config:
+        kanbanDispatchIntervalSeconds: 30
+        kanbanMaxRunsPerAgent: 1
+        kanbanRunTimeoutSeconds: 3600
+        kanbanStopTimeoutSeconds: 30
+        kanbanFailureLimit: 2
+        kanbanPromptMaxChars: 32000
     - id: preset-dsh-personal-chat
       name: '@deepseek-ai/dsh-agent-preset'
       config:

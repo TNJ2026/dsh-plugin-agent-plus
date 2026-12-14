@@ -121,7 +121,8 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 14)
+  assert.equal(switches.length, 16)
+  assert.equal(switchFor('自动派发').disabled, true)
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
   assert.match(mount.textContent, /每 9 轮.*每天最多 11 次/)
   assert.equal(switchFor('工具按需加载').disabled, true)

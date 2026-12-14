@@ -1,6 +1,18 @@
 # Scheduled task runs
 
+On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler and the same IM routes shown below. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
+
 On DSH 0.2.3-alpha.4, enabling the plugin and restarting adds run records to the existing scheduled tasks page. Open a task's records to see execution status, its Session, a result preview, and web links in the reply. Previews are capped at 500 characters. Open the Session for the full reply.
+
+## Native delivery settings
+
+On DSH 0.3.0-alpha.1 and 0.3.0-rc.1 select an existing task in Settings → Agent Plus → 自动化 · 执行位置与消息投递. Save the execution location separately. Keep the current session, create one and reuse it, create one per run, or select a workspace session including an enabled agent’s primary session.
+
+One additional destination is available per task. Enter an admitted IM address as `bot ID|chat ID`. Local files use hashed delivery IDs in `personal-context/deliveries` under the profile. macOS notifications include the first 220 characters and require system permissions. The test button sends test content to the saved destination.
+
+Select success, failure, every completion, changed content or important results. Failures send a status only. Importance checks send successful replies to the default model and may incur charges. Change detection compares the reply digest with the most recent successful delivery on that route in the retained log. Saved settings override YAML for the same task and leave the patch intact.
+
+The local log retains 300 outcomes and shows up to 15 per task. Confirmed failures retain the reply for retry to the unchanged destination. Check uncertain outcomes at the destination.
 
 ## Run an approved script
 
@@ -10,4 +22,4 @@ On startup, the updated plugin moves any existing script tasks and run history i
 
 ## Send a result to IM
 
-Enable the DSH IM bundle and configure an admitted chat. Add a route to `personal-schedule-im.config.routes` with `taskId`, `bot`, `chat`, and an inclusive UTC timestamp `from`. A task can have one destination. Only completed replies attributable to a single scheduled run are sent. Confirmed failures can be retried from the run record using the saved response. Verify unknown outcomes in the target chat. See the Chinese guide for the profile patch examples. [Profile configuration](automation.zh.md).
+Enable the DSH IM bundle and configure an admitted chat. Add a route to `personal-schedule-im.config.routes` with `taskId`, `bot`, `chat`, and an inclusive UTC timestamp `from`. A task can have one destination. Only completed replies attributable to a single scheduled run are sent. On DSH 0.2.3-alpha.4, confirmed failures can be retried from the run record using the saved response. Verify unknown outcomes in the target chat. See the Chinese guide for the profile patch examples. [Profile configuration](automation.zh.md).

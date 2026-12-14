@@ -138,9 +138,9 @@ test('an interrupted cross-table write is completed once on reopen', async t => 
   const task = await create(host, { title: 'target' })
   storage.fail = (kind, table) => kind === 'put' && table === 'events'
   const operationId = op()
-  const failed = await host.request({ action: 'comment', operationId, id: task.id, body: 'hello' })
+  const failed = await host.request({ action: 'comment', operationId, id: task.id, revision: 1, body: 'hello' })
   assert.equal(failed.status, 500)
-  assert.match((await host.request({ action: 'comment', operationId: op(), id: task.id, body: 'later' })).body.error, /暂停/)
+  assert.match((await host.request({ action: 'comment', operationId: op(), id: task.id, revision: 1, body: 'later' })).body.error, /暂停/)
   storage.fail = undefined
   await host.unmount()
 
@@ -149,7 +149,7 @@ test('an interrupted cross-table write is completed once on reopen', async t => 
   assert.equal(detail.task.revision, 2)
   assert.deepEqual(detail.comments.map(row => row.body), ['hello'])
   assert.deepEqual(detail.events.map(row => row.revision), [1, 2])
-  assert.equal((await reopened.request({ action: 'comment', operationId, id: task.id, body: 'hello' })).status, 200)
+  assert.equal((await reopened.request({ action: 'comment', operationId, id: task.id, revision: 1, body: 'hello' })).status, 200)
   assert.equal((await reopened.request({ action: 'detail', id: task.id })).body.comments.length, 1)
   await reopened.unmount()
   const again = await mount(t, { storage, dir: host.profile })
@@ -203,4 +203,89 @@ test('a failed commit marker pauses writes and recovery does not duplicate the t
   const reopened = await mount(t, { storage: host.storage, dir: host.profile })
   assert.equal((await reopened.request(input)).status, 200)
   assert.equal((await reopened.request()).body.tasks.length, 1)
+})
+
+test('ordinary DSH chats plan tasks, with the default agent pinned to their own workspace', async t => {
+  const chat = session('chat')
+  chat.header.cwd = '/project'
+  const managed = session('session-a')
+  managed.header.cwd = chat.header.cwd
+  const sessions = new Map([[chat.id, chat], [managed.id, managed]])
+  const workspaces = [
+    { id: 'local', title: 'Local', path: '/project', sessionIds: [chat.id, managed.id] },
+    { id: 'other', title: 'Other', path: '/other', sessionIds: [] },
+  ]
+  const registry = { list: () => workspaces, get: id => workspaces.find(w => w.id === id), archivedSessionIds: [] }
+  const host = await enabled(t, { services: { sessions, workspaceRegistry: registry, sessionController: { create() {}, resolveAgent() {} } } })
+  const call = (name, args, callId) => host.call('kanban_' + name, chat, args, callId)
+  const { board } = (await host.request({ action: 'createBoard', operationId: op(), name: 'Tasks' })).body
+  const boardId = board.id
+  const listed = await call('list', {})
+  assert.ok(listed.boards.some(item => item.id === boardId))
+  assert.deepEqual(listed.agents.map(item => item.id), ['default', agentA, agentB])
+  const request = { boardId, title: 'Plan', assignee: 'default' }
+  const { task } = await call('create', request)
+  assert.equal(task.assigneeId, 'default:local')
+  assert.deepEqual(task.creator, { kind: 'session', sessionId: chat.id })
+  assert.equal((await call('create', request)).task.id, task.id)
+  const follow = (await call('create', { boardId, title: 'Follow-up', assignee: agentA, reviewer: agentB }, 'second')).task
+  assert.equal(follow.assigneeId, agentA)
+  assert.equal(follow.reviewerId, agentB)
+  assert.equal((await call('create', { title: 'Manual' }, 'manual')).task.assigneeId, null)
+  assert.equal((await call('list', { boardId, assignee: 'default' })).tasks.length, 1)
+  await call('link', { boardId, parent: task.id, child: follow.id })
+  await call('comment', { boardId, id: follow.id, body: 'Wait for plan' })
+  const detail = await call('show', { boardId, id: follow.id })
+  assert.equal(detail.parents[0].id, task.id)
+  assert.equal(detail.comments[0].author.kind, 'session')
+  assert.match((await call('create', { ...request, assignee: 'default:other' }, 'foreign')).error, /当前工作区/)
+  assert.match((await call('create', { ...request, assignee: 'default:local', agentId: agentA }, 'fake')).error, /Invalid arguments/)
+  const fromManaged = await host.call('kanban_create', managed, request)
+  assert.equal(fromManaged.task.assigneeId, 'default:local')
+  for (const name of ['kanban_complete', 'kanban_block', 'kanban_request_review']) {
+    const tool = host.tools.get(name)
+    assert.equal(tool.when({ agent: { session: chat } }), false)
+    assert.match((await tool.execute({ id: task.id, summary: 'fake' }, { agent: { session: chat } })), /unavailable/)
+  }
+  registry.archivedSessionIds.push(chat.id)
+  assert.deepEqual(await call('list', {}), { unavailable: true })
+  registry.archivedSessionIds.pop()
+  workspaces[0].sessionIds = []
+  assert.match((await call('create', request, 'no-workspace')).error, /工作区/)
+  assert.equal((await call('list', {})).agents.some(item => item.defaultAgent), false)
+  assert.equal((await call('create', { title: 'Unassigned' }, 'new')).task.assigneeId, null)
+  await host.toggle(false)
+  assert.deepEqual(await call('list', {}), { unavailable: true })
+})
+
+test('detached, child, IM, and former execution sessions cannot fall back to ordinary chat tools', async t => {
+  const sessions = new Map()
+  const host = await enabled(t, { services: { sessions, im: { sessions: { trigger: id => id === 'im' ? {} : undefined } } } })
+  for (const item of [session('a', { origin: 'side' }), session('b', { origin: 'subagent' }), session('im'), session('session-kanban-' + op())]) {
+    sessions.set(item.id, item)
+    assert.deepEqual(await host.call('kanban_list', item, {}), { unavailable: true })
+    assert.match(await host.tools.get('kanban_create').execute({ title: 'bad' }, { agent: { session: item } }), /unavailable/)
+  }
+  sessions.set('ordinary', session('ordinary'))
+  assert.deepEqual(await host.call('kanban_list', session('ordinary'), {}), { unavailable: true })
+})
+
+test('DSH scoped registries expose only planning tools to ordinary sessions and recheck cached calls', async t => {
+  const chat = session('chat')
+  const scope = { session: chat }
+  let source
+  const host = await enabled(t, {
+    services: { sessions: new Map([[chat.id, chat]]) },
+    include(registry) { source = registry; return () => { source = undefined } },
+  })
+  assert.deepEqual(source.getAll(), [])
+  const names = ['kanban_list', 'kanban_show', 'kanban_create', 'kanban_comment', 'kanban_link']
+  assert.deepEqual(source.getAll(scope).map(tool => tool.name), names)
+  for (const name of names) assert.equal(source.get(name, scope).name, name)
+  assert.equal(source.get('kanban_complete', scope), undefined)
+  assert.deepEqual(source.getAll({ session: session('child', { origin: 'subagent' }) }), [])
+  const create = source.get('kanban_create', scope)
+  await host.toggle(false)
+  assert.deepEqual(source.getAll(scope), [])
+  assert.match(await create.execute({ title: 'cached' }, { agent: scope, callId: '1' }), /unavailable/)
 })

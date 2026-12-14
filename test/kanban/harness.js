@@ -73,7 +73,7 @@ export function session(id, { turn = 1, step = 1, origin } = {}) {
  *
  * @returns the mounted host and its doubles.
  */
-export async function mount(t, { storage = memoryStorage(), agents = agentPlus(), dir } = {}) {
+export async function mount(t, { storage = memoryStorage(), agents = agentPlus(), services = {}, config = {}, dir, include } = {}) {
   const profile = dir ?? mkdtempSync(join(tmpdir(), 'kanban-'))
   mkdirSync(join(profile, 'personal-context'), { recursive: true })
   const cleanup = []
@@ -84,20 +84,21 @@ export async function mount(t, { storage = memoryStorage(), agents = agentPlus()
     storageDomain: storage,
     profileContext: { dir: profile },
     logger: { warn: (...args) => warnings.push(args) },
-    get: () => undefined,
+    get: name => services[name],
     connection: { fetch: { register: route => routes.set(route.path, route.fetch) } },
     effect: register => cleanup.push(register()),
-    tools: { register(tool, options) {
+    tools: { include, register(tool, options) {
       tools.set(tool.name, { ...tool, when: options.when })
       return () => tools.delete(tool.name)
     } },
   }
   const features = featureSettings(profile, {})
   features.register(ctx, {}, () => ({ tools: [], enabled: false }), {})
-  const kanban = await openKanban(ctx, agents, features)
+  const kanban = await openKanban(ctx, agents, features, config)
   cleanup.push(kanban.close)
   kanban.registerTools(ctx)
   kanban.registerRoute(ctx)
+  kanban.start()
   const unmount = async () => {
     for (const dispose of cleanup.splice(0).reverse()) await dispose()
   }
@@ -119,11 +120,11 @@ export async function mount(t, { storage = memoryStorage(), agents = agentPlus()
     return JSON.parse(await tool.execute(args, { agent, callId, signal: new AbortController().signal }))
   }
   const route = request => routes.get(new URL(request.url).pathname)(request)
-  async function toggle(enabled) {
+  async function toggle(enabled, key = 'kanban') {
     const response = await route(new Request('http://host/api/dsh-personal-context/settings', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'kanban', enabled }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, enabled }),
     }))
-    if ((await response.json()).values.kanban !== enabled) throw new Error('Board setting was not saved')
+    if ((await response.json()).values[key] !== enabled) throw new Error('Board setting was not saved')
   }
-  return { ctx, tools, toggle, request, route, call, storage, agents, profile, warnings, unmount }
+  return { ctx, tools, scan: kanban.scan, toggle, request, route, call, storage, agents, profile, warnings, unmount }
 }

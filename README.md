@@ -50,7 +50,7 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 | New Personal Assistant sessions | Memory, Soul, User | Changes apply when a chat takes its first snapshot. Existing snapshots and managed agent settings stay intact. |
 | Memory and review | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
 | Skills and tools | Manual learning with `/learn`, background skill suggestions, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
-| Collaboration and messaging | Kanban, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
+| Collaboration and messaging | Kanban, automatic dispatch, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
 | Data export | Web training data export | The offline CLI remains available. |
 
 Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
@@ -242,11 +242,32 @@ An agent may delegate subtasks to a third agent. The same task cannot return to 
 
 ## Kanban
 
-Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history. This version does not dispatch tasks automatically.
+Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history.
 
-Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and auxiliary conversations. Agents can complete or block only their own tasks. Ordinary chats and subagents do not have these tools.
+**Automatic dispatch (自动派发)** is off by default. Turning it on includes existing tasks. The dispatcher checks dependencies every 30 seconds and runs one task per assignee at a time by default. Each attempt gets a new auxiliary session. Its agent can complete the task, block it or submit a summary for approval with `kanban_request_review`. Feedback on a returned task goes into the next attempt. Turning off automatic dispatch lets delivered attempts finish.
+
+Choose **默认 Agent** when creating or editing a task to use the DSH default agent. Select a workspace if more than one is available. With automatic dispatch enabled, each attempt opens a separate session in that workspace using the host’s default preset and model. Its Kanban tools are limited to the active task. Unassigned tasks stay manual.
+
+By default two consecutive failures or a one-hour timeout block the task. Open task details to stop a run or inspect its session. Stopping archives the session. File changes and other side effects can still occur until the stop is confirmed. Before clearing a verification flag, confirm the old run has stopped, the message cannot run again and any submitted result is usable. Downstream tasks wait for settlement and verification. Tune the interval, concurrency, timeouts, failure limit and prompt length in `cordis.patch.yml`.
+
+Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and auxiliary conversations. Agents can complete or block only their own tasks. Subagents have no Kanban tools.
+
+Ordinary DSH chats can list, inspect, create, comment on and link tasks when Kanban is enabled. They cannot submit results, block a task or request review. For example, “Create a Kanban task to summarize this week's commits and assign it to the default agent in this workspace.”
+
+For `kanban_create`, omit `assignee` for manual work, pass an enabled managed agent ID from `kanban_list`, or use `default` for the current session's workspace. The default agent requires a verified workspace binding. Eligible assigned tasks can start automatically when dispatch is enabled.
 
 Kanban defaults to off in new profiles. Disable the standalone `dsh-plugin-kanban` before upgrading to avoid duplicate tools and concurrent writes. The built-in board reuses the profile's `dsh_plugin_kanban` storage domain and honors the standalone switch until you save a Kanban preference in Agent Plus. Turning off Kanban keeps the data.
+
+`kanban_show` returns up to 30 comments. Pass `nextBefore` as `before` to read older pages. Dispatch prioritizes the latest return feedback and checks the model window again before sending. It estimates input conservatively using UTF-8 bytes, accounting for system instructions, tools, conversation history and reply space. When the model has no declared window, only `kanbanPromptMaxChars` applies and the run records the window as unchecked.
+
+### Board options
+
+Create and switch boards in the board header. Existing tasks belong to the default board. Outside a run, managed sessions can choose a board from `kanban_list`’s `boards` and pass `boardId` to tools. Omitting it selects the default board. Run sessions stay on their original board across restarts. Dependencies cannot cross boards. Boards share per-agent capacity, credentials and filesystem access.
+
+- **Git worktrees.** Select a worktree when creating a task. DSH starts each attempt on a separate branch from the assignee's repository HEAD. Uncommitted changes stay behind. Normal completion keeps the branch and directory. Task details show both. Archiving the execution session, including during a stop, follows DSH's retention policy. The option requires the DSH worktree service. Setup failure blocks the task.
+- **Files.** Upload up to four attachments of 2 MiB each when creating a task. The dispatch prompt includes their paths. The `artifacts` argument to `kanban_complete` accepts up to 12 relative file paths inside the workspace or run worktree, up to 32 MiB total. Copies live in the profile's `personal-context/kanban-files` directory and can be downloaded from task details. Symlinks and paths outside the workspace are rejected.
+- **Agent review.** Choose a reviewer to create an independent task for each submission. Its summary becomes a comment on the matching submission. Late feedback stays on the review task. Users decide whether to approve or return the work.
+- **IM notifications.** With IM delivery enabled and a bot connected, enter your own `bot|chat` destination at creation. Completion, blocking and review requests send the title, state and task ID. Direct chat notifications (`kanbanDirectIm`) are off by default. If enabled, tasks created through tools can inherit a private chat destination only when the host verifies the incoming user message. Models cannot choose recipients. Ambiguous sends are never retried automatically.
 
 ### Companion plugins
 

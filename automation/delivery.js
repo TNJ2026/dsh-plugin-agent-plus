@@ -1,3 +1,4 @@
+import { sendIm } from '../lib/send-im.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -65,12 +66,7 @@ export function deliveryManager(ctx, dir, routes, publishers) {
     }
     const im = ctx.get('im')
     if (!im?.send || !scheduleImEnabled(dir)) return 'failed'
-    try {
-      const result = await im.send(rule.destination, body, { operationId: op })
-      return result.status === 'confirmed' ? 'sent' : result.status === 'failed' ? 'failed' : 'unknown'
-    } catch (error) {
-      return error.name === 'ImError' && ['access', 'unavailable'].includes(error.code) ? 'failed' : 'unknown'
-    }
+    return sendIm(im, rule.destination, body, op)
   }
   async function dispatch(key, rule, body, op, signal, retry = 0) {
     const digest = promptDigest(body)

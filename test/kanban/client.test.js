@@ -6,9 +6,16 @@ import * as React from 'react'
 import { agentB, mount } from './harness.js'
 
 test('settings reveal the board, and the board creates, completes and comments through the host route', async t => {
-  const host = await mount(t)
+  const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id }))
+  const host = await mount(t, { services: {
+    workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
+    sessionController: { create() {}, resolveAgent() {} },
+  } })
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
+  // jsdom does not implement modal dialog methods.
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const { createRoot } = await import('react-dom/client')
   const root = createRoot(window.document.querySelector('main'))
@@ -21,8 +28,10 @@ test('settings reveal the board, and the board creates, completes and comments t
     window.close()
     for (const key of ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT', 'fetch']) delete globalThis[key]
   })
-  globalThis.fetch = (url, options = {}) => {
+  let pending
+  globalThis.fetch = async (url, options = {}) => {
     assert.match(url, /^api\/dsh-personal-context\/(settings|kanban)$/)
+    if (pending && options.body && JSON.parse(options.body).action === pending.action) await pending.promise
     return host.route(new Request('http://host/' + url, options))
   }
   window.__ModuleLoader__ = { load({ id, factory }) {
@@ -55,7 +64,7 @@ test('settings reveal the board, and the board creates, completes and comments t
 
   await React.act(async () => root.render(React.createElement(registrations.get('main:agent-plus-kanban'))))
   await settle()
-  const button = text => [...window.document.querySelectorAll('button')].find(node => node.textContent === text)
+  const button = text => [...window.document.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') ?? node.textContent) === text)
   const type = async (selector, value) => {
     const node = window.document.querySelector(selector)
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set
@@ -65,10 +74,35 @@ test('settings reveal the board, and the board creates, completes and comments t
     })
   }
   await React.act(async () => button('新建任务').click())
+  const dialog = () => window.document.querySelector('dialog[open][aria-label=新建任务]')
+  assert.equal(window.document.activeElement, dialog().querySelector('[aria-label=标题]'))
+  assert.ok(button('创建').disabled)
+  await type('form [aria-label=标题]', 'Discard me')
+  const taskDialog = dialog()
+  const picker = taskDialog.querySelector('input[type=file]')
+  await React.act(async () => picker.dispatchEvent(new window.Event('cancel', { bubbles: true })))
+  assert.ok(dialog() === taskDialog, 'canceling the file picker keeps the task dialog open')
+  assert.equal(dialog().querySelector('[aria-label=标题]').value, 'Discard me')
+  const attach = async names => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: names.map(name => new window.File(['abc'], name)) })
+    await React.act(async () => picker.dispatchEvent(new window.Event('change', { bubbles: true })))
+  }
+  await attach(['a.txt'])
+  await attach(['b.txt'])
+  await React.act(async () => button('移除附件 a.txt').click())
+  assert.ok(button('移除附件 b.txt'))
+  await attach(['1', '2', '3', '4'])
+  assert.match(dialog().querySelector('[role=alert]').textContent, /最多添加 4/)
+  assert.equal(dialog().querySelectorAll('.kb-attachment').length, 1)
+  await React.act(async () => dialog().dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  assert.equal(dialog(), null)
+  await React.act(async () => button('新建任务').click())
+  assert.equal(dialog().querySelector('[aria-label=标题]').value, '')
   await type('form [aria-label=标题]', 'Write report')
   await type('form [aria-label=负责智能体]', agentB)
   await React.act(async () => button('创建').click())
   await settle()
+  assert.equal(dialog(), null)
   const card = window.document.querySelector('.kb-card')
   assert.match(card.textContent, /Write report.*B/)
 
@@ -77,17 +111,73 @@ test('settings reveal the board, and the board creates, completes and comments t
   await React.act(async () => button('推进为就绪').click())
   await settle()
   await type('[aria-label=完成摘要]', 'Report sent')
+  const comment = 'textarea[aria-label=评论]'
+  pending = { action: 'transition', ...Promise.withResolvers() }
   await React.act(async () => button('完成').click())
+  await type(comment, 'Thanks')
+  pending.resolve()
   await settle()
-  await type('textarea[aria-label=评论]', 'Thanks')
+  assert.equal(window.document.querySelector(comment).value, 'Thanks')
+  assert.equal(button('评论').disabled, false)
+  pending = { action: 'comment', ...Promise.withResolvers() }
   await React.act(async () => button('评论').click())
+  await type(comment, 'Next draft')
+  pending.resolve()
+  pending = undefined
   await settle()
+  assert.equal(window.document.querySelector(comment).value, 'Next draft')
   const detail = window.document.querySelector('.kb-detail').textContent
   assert.match(detail, /完成 · 修订 4/)
   assert.match(detail, /Report sent/)
   assert.match(detail, /Thanks/)
+  await React.act(async () => button('评论').click())
+  await settle()
+  assert.equal(window.document.querySelector(comment).value, '')
+  assert.deepEqual([...window.document.querySelectorAll('.kb-detail .kb-list pre')].map(node => node.textContent), ['Thanks', 'Next draft'])
   const [task] = (await host.request()).body.tasks
   assert.equal(task.status, 'done')
+  await React.act(async () => button('关闭').click())
+  await React.act(async () => button('显示归档').click())
+  assert.equal(window.document.querySelectorAll('.kb-column').length, 7)
+  await React.act(async () => button('显示归档').click())
+  assert.equal(window.document.querySelectorAll('.kb-column').length, 6)
+  await React.act(async () => button('新建任务').click())
+  const parent = dialog().querySelector('.kb-parents input')
+  await React.act(async () => parent.click())
+  assert.match(dialog().querySelector('summary').textContent, /已选 1 项/)
+  await React.act(async () => parent.click())
+  assert.match(dialog().querySelector('summary').textContent, /可多选/)
+  await React.act(async () => button('取消').click())
+  await React.act(async () => button('新建看板').click())
+  await type('input[aria-label=看板名称]', 'Research')
+  await React.act(async () => button('创建看板').click())
+  await settle()
+  const board = window.document.querySelector('[aria-label=切换看板]')
+  assert.equal(board.selectedOptions[0].textContent, 'Research')
+  assert.equal(window.document.querySelector('.kb-card'), null)
+  await React.act(async () => button('新建任务').click())
+  await type('form [aria-label=标题]', 'Research task')
+  await type('form [aria-label=负责智能体]', 'default:')
+  assert.ok(button('创建').disabled)
+  await type('form [aria-label=执行工作区]', 'default:two')
+  assert.equal(window.document.querySelector('form [aria-label=审阅智能体] option[value="default:"]'), null)
+  await type('form [aria-label=审阅智能体]', agentB)
+  await React.act(async () => button('创建').click())
+  await settle()
+  assert.match(window.document.querySelector('.kb-card').textContent, /Research task/)
+  assert.match(window.document.querySelector('.kb-card').textContent, /默认 Agent · two/)
+  await React.act(async () => window.document.querySelector('.kb-card').click())
+  await settle()
+  assert.equal(window.document.querySelector('[aria-label=执行工作区]').value, 'default:two')
+  await type('[aria-label=执行工作区]', 'default:one')
+  await React.act(async () => button('保存').click())
+  await settle()
+  assert.match(window.document.querySelector('.kb-card').textContent, /默认 Agent · one/)
+  await React.act(async () => button('关闭').click())
+  await type('[aria-label=切换看板]', 'default')
+  await settle()
+  assert.equal(window.document.querySelectorAll('.kb-card').length, 1)
+  assert.match(window.document.querySelector('.kb-card').textContent, /Write report/)
   await React.act(async () => root.render(React.createElement(registrations.get('settings.section:dsh-plugin-agent-plus'))))
   await settle()
   await React.act(async () => toggle().click())
