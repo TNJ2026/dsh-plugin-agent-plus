@@ -200,6 +200,23 @@ test('settings reveal the board, and the board creates, completes and comments t
   await React.act(async () => button('确认已核对').click())
   assert.match(confirmation, /仍会阻塞/)
   assert.doesNotMatch(confirmation, /自动派发/)
+  const late = host.storage.data.get('runs').get(runId)
+  Object.assign(late, { reservationId: 'late', reconcileRetired: true, reconcileAfter: undefined })
+  let refresh
+  const schedule = globalThis.setTimeout
+  const timer = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 30000) refresh = fn
+    return schedule(fn, ms, ...args)
+  })
+  await React.act(async () => button('刷新').click())
+  await settle()
+  timer.mock.restore()
+  assert.equal(typeof refresh, 'function')
+  Object.assign(late, { sessionId: 'late', archived: true })
+  await React.act(async () => { await refresh() })
+  await settle()
+  assert.match(window.document.querySelector('.kb-detail').textContent, /执行会话已归档/)
+
   Object.assign(stored, { status: 'archived', reviewOf: { taskId: crypto.randomUUID(), runId }, body: 'Check original',
     reviewContext: { title: 'Original', body: 'Original body', summary: 'Frozen candidate' } })
   await React.act(async () => button('刷新').click())

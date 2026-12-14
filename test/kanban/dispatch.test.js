@@ -1332,3 +1332,36 @@ test('legacy review copies ignore edits before the matching run even without its
   const { task: copy } = await h.write('create', { title: 'copy', reviewSourceId })
   assert.deepEqual(copy.reviewContext, { title: 'final', body: 'edited before claim', summary: 'candidate' })
 })
+
+for (const alreadyArchived of [false, true]) {
+  test('remount verifies legacy session archives at the old retry limit, host archived: ' + alreadyArchived, async t => {
+    const h = await setup(t)
+    const archive = h.registry.archiveSession.bind(h.registry)
+    h.registry.archiveSession = async () => { throw new Error('host offline') }
+    const id = await h.create('legacy session')
+    await h.auto(true)
+    const agent = await h.running(id)
+    const runId = h.current(id).id
+    const run = () => h.storage.data.get('runs').get(runId)
+    await h.write('stop', { id, runId })
+    await until(() => run().endedAt)
+    await h.unmount()
+    const sessionId = agent.session.id
+    const endedAt = run().endedAt
+    assert.equal(run().sessionId, sessionId)
+    Object.assign(run(), { archived: true, reconcileAttempts: 6, reconcileAfter: Date.now() + 60000 })
+    if (alreadyArchived) await archive(sessionId, { stopActivity: true })
+    h.registry.archiveSession = archive
+    const reopened = await mount(t, { ...h, dir: h.profile })
+    await reopened.scan()
+    await until(() => run().archived && run().reconcileAttempts == null)
+    assert.equal(run().reconcileAfter, undefined)
+    assert.equal(run().endedAt, endedAt)
+    assert.equal(agent.status, 'idle')
+    assert.deepEqual(h.registry.archivedSessionIds, [sessionId])
+    assert.equal(h.task(id).pendingVerificationRunId, runId)
+    assert.equal(h.deliveries.length, 1)
+    await reopened.scan()
+    assert.deepEqual(h.registry.archivedSessionIds, [sessionId])
+  })
+}
