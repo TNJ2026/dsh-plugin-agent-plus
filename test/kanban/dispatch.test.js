@@ -888,6 +888,24 @@ test('archived canceled reviews retain the audit flag without blocking dependent
   assert.deepEqual((await h.detail(child)).task.waiting, [])
 })
 
+test('reviews canceled before the audit flag existed still release dependents', async t => {
+  const h = await setup(t)
+  const { task: { id } } = await h.write('create', { title: 'draft', assigneeId: agentA, reviewerId: agentB })
+  await h.auto(true)
+  const a = await h.running(id)
+  const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'ready' })
+  const review = task.reviewTaskId
+  await h.scan()
+  await h.running(review)
+  const child = await h.create('follow up', null, [review])
+  h.registry.archiveSession = async () => { throw new Error('archive unavailable') }
+  await h.write('transition', { id, runId: task.candidate.runId, revision: h.task(id).revision, to: 'done' })
+  await until(() => h.task(review).pendingVerificationRunId)
+  // Simulate a row written before `reviewCanceled` was recorded.
+  delete h.task(review).reviewCanceled
+  assert.deepEqual((await h.detail(child)).task.waiting, [])
+})
+
 test('expired reviews explain automatic archival in history and comments', async t => {
   const h = await setup(t)
   const id = await h.create('obsolete review')
@@ -970,10 +988,10 @@ test('independent copies include original instructions and the exact reviewed ca
   const second = await h.running(id)
   await h.call('kanban_request_review', second.session, { id, summary: 'candidate two' })
   delete h.task(reviewSourceId).reviewContext
+  // The original body changed after the review, so a legacy copy cannot be rebuilt.
   const legacy = await h.detail(reviewSourceId)
-  assert.equal(legacy.task.reviewContext.summary, 'candidate one')
-  const legacyCopy = await h.write('create', { title: 'Legacy', reviewSourceId })
-  assert.equal(legacyCopy.task.reviewContext.summary, 'candidate one')
+  assert.equal(legacy.task.reviewContext, undefined)
+  assert.match((await h.write('create', { title: 'Legacy', reviewSourceId })).error, /无法还原/)
 })
 
 test('missing reservations survive negative reads and cleanup only accepts explicit removal', async t => {
@@ -1003,6 +1021,7 @@ test('missing reservations survive negative reads and cleanup only accepts expli
   assert.equal(h.task(id).pendingVerificationRunId, null)
   now += 31000
   for (const count of [1, 2, 3]) {
+    now += 3600000
     await h.scan()
     await until(() => attempts === count)
     assert.deepEqual(h.registry.archivedSessionIds, [])
@@ -1073,4 +1092,33 @@ test('a failed inspection is reconciled when a later scan confirms no session wa
   assert.equal(h.agents.owners.has(sid), false)
   assert.equal(h.task(id).status, 'blocked')
   assert.deepEqual(h.registry.archivedSessionIds, [])
+})
+
+test('a transient failure reconciled as never created returns the task to ready', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const sid = 'uncreated-transient'
+  h.agents.openAuxiliary = async (agentId, operationId) => {
+    h.agents.owners.set(sid, { agentId, operationId, ready: false })
+    h.agents.sessionFor = () => sid
+    throw Object.assign(new Error('host busy'), { retryable: true })
+  }
+  let unavailable = true
+  h.services.sessionQuery = { async inspectSession() {
+    if (unavailable) throw new Error('query failed')
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  h.agents.discardReservation = async () => h.agents.owners.delete(sid)
+  const id = await h.create('transient')
+  await h.auto(true)
+  await until(() => h.task(id).pendingVerificationRunId)
+  assert.equal(h.task(id).status, 'blocked')
+  unavailable = false
+  now += 31000
+  await h.scan()
+  await until(() => !h.task(id).pendingVerificationRunId)
+  assert.equal(h.task(id).status, 'ready')
+  assert.ok(h.task(id).retryAt > now)
+  assert.equal((await h.detail(id)).runs[0].status, 'failed')
 })
