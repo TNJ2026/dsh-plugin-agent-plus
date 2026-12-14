@@ -25,8 +25,9 @@ test('training gzip writes atomically and refuses to replace an existing dataset
 
 const anchor = process.env.DSH_TRAINING_RUNTIME
 test('request replay pairs tool calls with results, masks earlier targets, and excludes unfinished turns',
-  { skip: !anchor }, async () => {
+  { skip: !anchor }, async t => {
     const runtime = await loadReplay(fromAnchor(resolve(anchor)))
+    t.after(() => runtime.close())
     const input = await readFile(new URL('./fixtures/training.session.v4.jsonl', import.meta.url), 'utf8')
     const log = readSessionLog(input, runtime)
     const sft = [...trainingRows(log, runtime, { format: 'sft' })]
@@ -38,6 +39,9 @@ test('request replay pairs tool calls with results, masks earlier targets, and e
     const traces = [...trainingRows(log, runtime)]
     assert.equal(traces[0].request.messages.some(message => message.role === 'tool'), false)
     assert.equal(traces[1].request.messages.some(message => message.role === 'tool'), true)
+    assert.equal(traces[1].request.context.provider, 'deepseek-official')
+    assert.equal(traces[0].request.toolHistory.tools[0].name, 'job_list')
+    assert.deepEqual(traces[1].request.toolHistory, traces[0].request.toolHistory)
     assert.equal(traces[0].request.header.tools[0].name, 'job_list')
     assert.deepEqual([...trainingRows({ ...log, events: log.events.slice(0, -1) }, runtime)], [])
   })

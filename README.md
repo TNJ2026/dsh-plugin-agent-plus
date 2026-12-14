@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and persistent agents to DeepSeek Harness (DSH). You can keep project knowledge separate from personal preferences, delegate work between agents, and reach an agent through a private message.
+Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and persistent agents to DeepSeek Harness (DSH). You can keep project knowledge separate from personal preferences and delegate work between agents.
 
-[Installation](#installation) · [Settings](#settings) · [Memory](#long-term-memory) · [Agents](#managed-agents) · [Skills](#skills) · [Automation](#scheduled-tasks)
+[Installation](#installation) · [Quick start](#quick-start) · [Settings](#settings) · [Memory](#long-term-memory) · [Agents](#managed-agents) · [Skills](#skills) · [Automation](#scheduled-tasks)
 
 ## Installation
 
@@ -13,7 +13,7 @@ Use a packaged release or follow the [build instructions](automation/README.md) 
 For the Web profile, install the local package with the DSH CLI.
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.16.1.tgz
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.35.0.tgz
 ```
 
 For Desktop, install the same package through the plugin manager or use the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation.
@@ -22,30 +22,44 @@ For Desktop, install the same package through the plugin manager or use the CLI 
 
 ## Quick start
 
-1. Open **Settings → Agent Plus** to choose which features to enable. The Chinese labels below match the plugin interface.
-2. Start a **Personal Chat** (个人聊天) and send a message. Open **Personal Context** (个人上下文) in the tabs above the conversation.
-3. Add a preference to **User**, such as “Use metric units,” and save it. Start another Personal Chat to see the change. Each chat takes a snapshot when you send its first message.
+**Upgrading to 0.16.4?** Personal Chat (个人聊天) is now **Personal Assistant** (个人助手). The preset ID remains `dsh-personal-chat`. Existing sessions and managed agents keep their bindings. The upgrade leaves your default preset unchanged.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Ask a question or look something up online | Choose DSH's built-in **Chat** (聊天模式) in a new conversation. |
+| Use your preferences, saved knowledge, and workspace tools | Choose **Personal Assistant** (个人助手) before sending the first message. |
+| Give a recurring job its own role, memory, and primary conversation | Open **Agents → New** (智能体 → 新建) and [create a managed agent](#managed-agents). |
+
+To use Personal Assistant for new conversations by default, open **Settings → Agent presets** (设置 → Agent 预设) and select **Personal Assistant** under **Custom** (自定义).
+
+### Try personal memory
+
+1. Open **Settings → Agent Plus** and enable **User preferences** (用户偏好), **Memory search** (记忆检索), and **In-chat memory proposals** (聊天中的记忆提议).
+2. Choose **Personal Assistant** (个人助手) and send a message. Open **Personal Context** (个人上下文) in the tabs above the conversation.
+3. Add a preference to **User**, such as “Use metric units,” and save it. Start another Personal Assistant session to see the change. Each chat takes a snapshot when you send its first message.
 4. To keep a project convention available across chats, ask the assistant to remember it. Check the workspace on the approval card before approving the change.
+
+Starting with 0.35.0, the Today dashboard and Google settings are in the separate `dsh-plugin-today` package. Install it after upgrading Agent Plus to continue using Today in the same profile. Your existing dashboard data and Google Keychain entry are retained.
 
 ## Settings
 
-Open **Settings → Agent Plus** or the Agent Plus details page in the plugin list. Switches save automatically to the current profile and take effect without a restart. Turning a feature off preserves files, pending proposals, chat bindings, and delegation permissions.
+Open **Settings → Agent Plus** or the Agent Plus details page in the plugin list. Switches save automatically to the current profile and take effect without a restart. Turning a feature off preserves files, pending proposals, and delegation history.
 
 | Group | Controls | What changes |
 | --- | --- | --- |
-| New Personal Chats | Memory, Soul, User | Changes apply when a chat takes its first snapshot. Existing snapshots and managed agent settings stay intact. |
+| New Personal Assistant sessions | Memory, Soul, User | Changes apply when a chat takes its first snapshot. Existing snapshots and managed agent settings stay intact. |
 | Memory and review | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
 | Skills and tools | Manual learning with `/learn`, background skill suggestions, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
-| Collaboration and messaging | Agent delegation, private IM chats, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
+| Collaboration and messaging | Agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
 | Data export | Web training data export | The offline CLI remains available. |
 
-Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Enabling IM features still requires you to authorize a bot, pair a private chat, or configure a task destination as appropriate.
+Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
 
 Switches are stored in `personal-context/agent-plus.json` under the current profile. On-demand tool loading uses its existing store and stays in sync with the Personal Context panel. Saved choices override YAML defaults. Configure request limits and tool patterns in `cordis.patch.yml`.
 
 ## Personal context
 
-The Personal Chat preset adds three sections to the system prompt. Each has its own editor and file under the current profile.
+The Personal Assistant preset adds three sections to the system prompt. Each has its own editor and file under the current profile.
 
 | Tab | Purpose | File |
 | --- | --- | --- |
@@ -53,7 +67,7 @@ The Personal Chat preset adds three sections to the system prompt. Each has its 
 | User | Your background and preferences | `personal-context/USER.md` |
 | Memory | Facts to include in each new chat | `personal-context/MEMORY.md` |
 
-Personal Chat includes the tools from DSH 0.2.2-rc.5 Standard mode, including web search, page retrieval, file access, terminal commands, and subagents. Availability depends on the model, host permissions, and runtime.
+Personal Assistant includes the tools from DSH 0.2.2-rc.5 Standard mode, including web search, page retrieval, file access, terminal commands, and subagents. Availability depends on the model, host permissions, and runtime.
 
 The **Personal Context** tab appears after **Trace** (轨迹) and remains available if DSH hides Trace. In a blank conversation, the tab bar appears after the first message. Switching tabs preserves drafts. The editors share the height of the longest entry, and **Save** writes only the selected tab.
 
@@ -63,7 +77,7 @@ At the first message, the plugin reads the latest files from disk and saves a sn
 
 ## Long-term memory
 
-In Personal Chat, the assistant can call `memory` to propose additions, replacements, or deletions in `MEMORY.md` and `USER.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
+In a Personal Assistant session, the model can call `memory` to propose additions, replacements, or deletions in `MEMORY.md` and `USER.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
 
 **Only approved proposals change the files.** Pending proposals survive restarts. Rejecting a proposal removes it. Manual edits save immediately, and you control `SOUL.md` directly.
 
@@ -73,18 +87,18 @@ The plugin separates approved entries with a line containing `§`. Tool writes a
 
 | Scope | When to use it | How the assistant recalls it |
 | --- | --- | --- |
-| Profile | Preferences and facts shared across Personal Chats in a profile | Up to 2,200 characters of always-loaded Memory enter the initial snapshot. On-demand entries, including legacy entries in `MEMORY.md`, are searchable across the profile. |
+| Profile | Preferences and facts shared across Personal Assistant sessions in a profile | Up to 2,200 characters of always-loaded Memory enter the initial snapshot. On-demand entries, including legacy entries in `MEMORY.md`, are searchable across the profile. |
 | Workspace | Project conventions and lessons, up to 1,200 characters per entry | On-demand search within the same workspace. This is the default for new on-demand entries. |
 
 DSH identifies the workspace from the session's original local directory and resolves directory aliases. Changing a tool's working directory leaves the scope intact. Sessions without a resolvable local directory can only use profile memory.
 
 Ask the assistant to use `memory_search` in another chat in the same workspace. A search returns up to five matches with IDs, scopes, excerpts, applicability conditions, and available sources. Use the ID and scope to replace or delete an entry. Background review has access to profile memory and the current workspace's memory.
 
-Workspace entries live in `personal-context/workspaces/` under the profile. They enter the conversation as tool results when retrieved. Editing or deleting them affects future searches. The Memory editor shows always-loaded entries. Use chat to find and change on-demand entries. Older plugin versions cannot read stores with pending workspace proposals.
+Workspace entries live in `personal-context/workspaces/` under the profile. They enter the conversation as tool results when retrieved. Editing or deleting them affects future searches. The Memory editor shows always-loaded entries. Use the Memory page to find and change on-demand entries. Older plugin versions cannot read stores with pending workspace proposals.
 
 ### Background memory review
 
-By default, the plugin reviews every 10 successfully completed Personal Chat turns for durable facts and corrections. It checks always-loaded memory and up to 12 on-demand entries, prioritizing relevant ones to catch duplicates and corrections.
+By default, the plugin reviews every 10 successfully completed Personal Assistant turns for durable facts and corrections. It checks always-loaded memory and up to 12 on-demand entries, prioritizing relevant ones to catch duplicates and corrections.
 
 Reviews run in session order. If reading a session fails, the next completed turn resumes the unfinished batch. After three failed model requests, the plugin logs the failure and moves on. A graceful shutdown refunds the interrupted attempt.
 
@@ -105,48 +119,126 @@ These are the defaults in the current profile's `cordis.patch.yml`.
 
 With `reviewEnabled` off, recovery and manual proposals and approvals remain available. Input limits count UTF-8 bytes in the review prompt and message text. The plugin shortens conversation and memory excerpts as needed. The provider receives the output limit in tokens.
 
-Daily quotas reset at midnight UTC. Each request counts before dispatch, including failed requests. Once the quota resets, the next completed Personal Chat turn resumes pending work. With `reviewCorrectionTrigger` enabled, two turns with user messages starting with `Correction:`, `纠正：`, or `更正：` trigger an early review. The same approval process applies.
+Daily quotas reset at midnight UTC. Each request counts before dispatch, including failed requests. Once the quota resets, the next completed Personal Assistant turn resumes pending work. With `reviewCorrectionTrigger` enabled, two turns with user messages starting with `Correction:`, `纠正：`, or `更正：` trigger an early review. The same approval process applies.
 
 The approvals panel shows 30 days of statistics for the current profile. The acceptance rate covers approved and rejected proposals. The duplicate rate covers validated, processed candidates that matched existing entries or pending proposals. Statistics exclude manual proposals and records from before the upgrade. Token totals include only provider-reported input, cache reads, cache writes, and output. The panel shows how many requests reported usage.
 
 ### Search past conversations
 
-Ask “Can you find the backup plan we discussed earlier?” Personal Chat can use DSH's `session_search` to find previous conversations in the same working directory and inspect the context around a match. The profile's local `session-search.sqlite` index opens on the first query. Results enter the chat as tool output, leaving the initial snapshot intact.
+Ask “Can you find the backup plan we discussed earlier?” Personal Assistant can use DSH's `session_search` to find previous conversations in the same working directory and inspect the context around a match. The profile's local `session-search.sqlite` index opens on the first query. Results enter the chat as tool output, leaving the initial snapshot intact.
+
+## Memory library
+
+Open **Memory** (记忆) in the sidebar. Select a profile or agent, then a global or workspace scope. Search, add, edit, merge, or delete entries. Switch global entries between always-loaded and on-demand modes. Workspace entries remain on demand. Open a source session where available. Select multiple proposals to approve or reject them individually in sequence. Conflicts remain pending.
+
+- **Organize** flags expired entries and low or normal priority pinned entries without a search hit for 30 days. Expiration is a reminder. Priority breaks ties in search relevance. Counts cover results returned by `memory_search` since upgrading.
+- Select 2–100 entries to request semantic analysis. Confirmation sends the selection to the default model and may incur charges. Review proposed merges, conditions and expiry dates before saving.
+- **History** keeps the last 20 pre-edit snapshots per scope. Restoring replaces that scope. JSON exports include source excerpts and recall statistics. Keep backups private. Import appends distinct text with fresh IDs and omits history, provenance and counters.
 
 ## Managed agents
 
-Open **Agents** (智能体) in the sidebar. Select an existing workspace, enter a name and role, and optionally specify a configured provider ID and model ID. Save and open the agent's primary conversation. The panel returns you to that conversation each time.
+Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore or delete an agent. All includes unarchived agents. Search matches the agent's name, role, workspace, and model ID.
 
-- **Models.** The panel shows the configured model and the primary conversation's current model separately. Clear the custom fields or select **Restore default model** and save to apply the profile's current default. Auxiliary conversations keep their own models.
-- **Memory.** Each agent has its own memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** in the agent panel or Personal Context.
-- **Tasks.** Create a one-time or recurring task from the panel. Results go to the primary conversation. Task details show results and delivery status. Use the host task manager to edit or pause tasks.
-- **Disabled agents.** You can still open the primary conversation from the workspace and search approved memory. Re-enable the agent to submit new proposals.
+1. Select **New** (新建). Optionally start with a research, programming, writing or scheduling template. Pick an emoji or initials. The description identifies the agent in lists and delegation. The separate role prompt guides model behavior. Existing agents retain their previous role text.
+2. Choose an existing workspace and a session preset. New agents start with **Personal Assistant** selected. You can change the workspace and preset only during creation.
+3. Keep the default model or expand **Model settings** (模型设置) to [choose a model](#choose-a-model).
+4. Select **Create** (创建). Select the agent under **我的智能体** in the conversation’s model picker.
 
-You can choose an available preset when creating an agent. Create auxiliary conversations or attach an unused, unforked conversation in the same workspace with the same preset. Auxiliary conversations share the agent's approved memory. The agent can search its own history with `agent_session_search`.
+| Detail tab | What you can do |
+| --- | --- |
+| Basic info (基本信息) | Edit the name, avatar, description, role prompt and model. Enable, disable, duplicate or archive an agent. |
+| Tools & permissions (工具与权限) | Restrict tools, skill calls and MCP services. Open the primary session to discover additional tools. |
+| Memory (记忆) | Manage global and workspace entries for this agent. |
 
-Replacing the primary conversation creates a new one and keeps the previous one as an auxiliary conversation. Tasks continue to target the old conversation until you move them individually from its panel. Past runs still link to their original conversations.
+A duplicate inherits configuration only. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
+
+Tool restrictions apply to the agent’s primary and auxiliary sessions and its subagents. DSH permissions still apply. Skill controls govern the `skill` tool. A terminal may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
+
+The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
+
+### Choose a model
+
+The model picker uses the current DSH catalog, grouped by provider. Search by provider, model name, or ID. If two providers offer the same model, choose the entry under the provider you want. Select **Refresh** (刷新) after changing your DSH model configuration.
+
+The **Reasoning effort** (推理等级) menu appears for models that support it. Switching models clears the previous effort selection. To use the profile's current default again, select **Default model** (默认模型) and save. The panel shows the configured choice separately from the primary conversation's current model when available. Existing auxiliary conversations keep their own models.
+
+### Codex App Server
+
+1. Install a recent Codex CLI and sign in with ChatGPT using `codex login`. If DSH cannot find the executable, set `DSH_CODEX_BIN` to its absolute path in the DSH host environment and restart DSH.
+2. Open **智能体 → 基本信息 → 模型设置 → Codex App Server → 连接 Codex**. Select a model, optionally choose reasoning effort, and save. Generation uses your ChatGPT account. No API key is required.
+3. Select the agent under **我的智能体** in the model picker and send a text message. You can also use a primary or auxiliary conversation. If DSH resets the preset in an empty conversation, use the restore button before sending. Existing auxiliary conversations keep their models. To switch back, select a model under **DSH 原生模型** and save.
+
+Agent Plus launches a local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Each managed conversation gets its own Codex thread with history stored locally by Codex. The plugin sends new text and applicable role, user and memory instructions. Codex may also load workspace instructions. Earlier DSH messages and open Codex Desktop threads are not imported.
+
+Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具与权限** determine availability. The session access mode also restricts file and shell operations. Approve or reject requests inside DSH. Codex runs in a read-only sandbox with its own shell and MCP servers disabled.
+
+Review your permissions before use. Tool descriptions, input schemas and text results, including file contents, command output and errors, may be sent to Codex. Attachments and image results are unsupported.
+
+Codex threads created with 0.23.0 retain their history and remain text-only. To use tools, save your Codex model selection and create a new auxiliary conversation.
+
+### Claude Code
+
+1. Install the [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) and run `claude auth login`. If necessary, set `DSH_CLAUDE_BIN` to its absolute path before starting DSH.
+2. Go to **智能体 → 基本信息 → 模型设置 → Claude Code → 连接 Claude**. Choose a model and an optional effort level, then save. Connecting reads the CLI model list. Generating replies uses the account configured in Claude Code.
+3. Select the saved agent in the current conversation’s model picker. Agent Plus keeps the same DSH conversation and resumes a local Claude session for that agent.
+
+Choose **Default** to use the model configured in your CLI. Aliases such as `opus` can resolve to a different model. If your provider rejects an alias, select a supported full model ID.
+
+The plugin uses Claude Code’s streaming interface (tested with 2.1.341), disables built-in tools and exposes DSH tools through a private MCP bridge. DSH checks permissions and handles approvals. New text, role instructions, enabled personal context, workspace path, tool schemas and text results may reach the provider configured in Claude Code. Attachments are unsupported.
+
+### Antigravity CLI (agy)
+
+1. Run `agy` to sign in and `agy models` to check your account’s model list. If needed, set `DSH_AGY_BIN` to the absolute path of the executable before starting DSH.
+2. Open **智能体 → 基本信息 → 模型设置 → Antigravity → 连接 Antigravity**. Select the model with the desired effort level, then save. The plugin passes the exact CLI model ID.
+3. Select the agent in the current chat. Replies use your Antigravity quota. The answer appears once the structured result is complete.
+
+Starting in 0.31.0, Agent Plus writes the role prompt to a private, temporary [custom agent](https://antigravity.google/blog/introducing-custom-agents/) file and selects it with `agy --agent`. Memory and user context travel with each request. The first message after upgrading or changing the role starts a new Antigravity thread. The DSH conversation stays visible, but earlier messages are not copied to the new CLI thread. Changes to memory alone keep the current thread.
+
+Agent Plus validates one complete JSON response before acting. Invalid or mixed responses stop the turn without executing the proposed tool. Agent Plus uses [headless mode](https://antigravity.google/docs/cli/headless/) with a temporary working directory, terminal sandbox and per-session [permission rules](https://antigravity.google/docs/permissions/?app=antigravity) denying native file, command, URL and MCP actions. Structured requests go through the DSH tool runner and its approval checks. The agent’s instructions, enabled context, workspace path, new text and tool results are sent to Antigravity and can be saved in its local history. The CLI runs with your local account and customizations. Tested with `agy 1.5.30`.
+
+### Conversations and memory
+
+New managed agents cannot select the native Chat preset. For existing agents using it on DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus supplies the role and memory through required runtime context. Ordinary Chat sessions keep their original behavior.
+
+Disabling an agent keeps its tasks running unless you choose to pause them. When enabling the agent again, you can resume tasks paused by Agent Plus if their target and revision still match. Running tasks are allowed to finish.
+
+Each agent has its own memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** (下次请求应用角色与记忆) in the conversation’s **Personal Context** (个人上下文) tab. If you disable an agent, you can still open its primary conversation from the workspace and search approved memory. Re-enable it to submit new proposals.
+
+Auxiliary conversations share the agent’s approved memory. The agent can search its own history with `agent_session_search`.
 
 Memory and conversation searches are scoped to each agent. Agents in the same workspace share file and terminal access. See the [managed agents design notes in Chinese](docs/managed-agents-plan.zh.md).
 
+### Use agents in chat
+
+Codex, Claude Code and Antigravity models are listed only in agent settings. The chat picker shows native DSH models and **我的智能体** (My agents).
+
+In a regular conversation, open the model picker and select an agent under **我的智能体** (My agents). The agent runs directly in the current conversation. No auxiliary DSH conversation is created. The selected model, reasoning effort, role, memory and tool restrictions apply while that agent is selected. Switch back to a regular model to stop using the agent.
+
+Files, commands, available tools and approvals use the **current conversation’s workspace, preset and access mode**. The workspace shown next to an agent identifies its configuration. Selecting the agent does not change directories. Existing primary and auxiliary conversations remain available.
+
+Native models can see the current conversation history, including earlier replies from other agents. The plugin adds the selected agent’s role and memory only to its own model requests. Codex, Claude Code and Antigravity each use separate local threads per conversation and agent, accept text only and do not import prior DSH messages or threads from older auxiliary conversations.
+
+The agent badge shows the name and conversation type. Click it to open the agent's settings. Once a conversation has messages, hover over its sidebar avatar to see the same details.
+
+To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient works in its primary conversation. The result returns to the originating conversation.
+
+Ordinary chats support manual mentions by default. A regular model does not gain delegation tools. Selecting an agent in the model picker lets that agent delegate from the current conversation when its runtime supports DSH tools.
+
+### Native subagents and web search
+
+Starting in 0.31.1, Codex, Claude Code and Antigravity agents can use DSH’s `subagent` tool. With the default inherited model, each child runs in a separate CLI thread in the same workspace and inherits the parent’s role and tool restrictions. The plugin does not inject the parent’s user profile or memory into the child. Disabling the owner or invalidating the parent binding stops further CLI calls.
+
+The web search toggle under **Tools and permissions** controls access. If search is unavailable, the panel identifies the affected conversation types. Check the provider and credentials in DSH’s web search settings. DSH 0.3.0-rc.1 defaults to `deepseek-search-api` for external CLI routes. Signing in to a CLI alone does not configure search. The `web_fetch` tool works independently.
+
 ### Delegate work between agents
 
-1. On the receiving agent, open **Agent delegation → Permissions** and allow incoming tasks.
-2. On the sending agent, select the recipient in its permissions and save.
-3. Once both primary conversations are ready, enter a task in the sender's panel and send it.
+Agents can delegate to each other without configuring permissions. Earlier recipient lists no longer apply. Agent Plus prepares missing primary conversations on the first send. Browsing the list creates no conversations.
 
-The model can list authorized targets with `agent_delegation_targets`, submit a task with `agent_delegate`, and check progress with `agent_delegation_status`.
+The model can list available targets with `agent_delegation_targets`, submit a task with `agent_delegate`, and check progress with `agent_delegation_status`.
 
-The panel shows the request ID, execution turn, task status, and return status. A final reply attributable to the task goes back to the originating conversation. Only the status returns if the queued task was edited, other input was mixed in, or execution failed. For uncertain delivery or acknowledgment, the plugin checks again after intervals of 1, 2, 4, 8, 16, and 32 seconds. **Check again** inspects the conversation history without resending the message.
+A final reply attributable to the task goes back to the originating conversation. Only the status returns if the queued task was edited, other input was mixed in, or execution failed. For uncertain delivery or acknowledgment, the plugin checks again after intervals of 1, 2, 4, 8, 16, and 32 seconds.
 
-Delegation is limited to one hop. Turns that receive tasks or results cannot submit memory proposals and are excluded from memory and skill review. Delegated messages are excluded from user quotations.
-
-### Use an agent through private messages
-
-Enable an IM plugin compatible with your DSH version. Configure a private bot chat that allows the sender and supports replies. In the agent's primary conversation, open **Agent → Private IM** (智能体 → IM 私聊入口). Generate a pairing code and send the complete `/agent.bind …` command to the bot within 10 minutes.
-
-Each private chat pairs with one agent and each agent with one private chat. A chat already managed by an IM session cannot be paired.
-
-After pairing, ordinary text messages of up to 6,000 characters enter the agent's current primary conversation. When the plugin can attribute a final answer to the message, it replies to that message in the private chat. Editing a queued message on Desktop keeps the reply in DSH. The panel shows the latest ten processing statuses, links to the execution conversations, and an option to unpair. Check the original chat if the platform does not confirm delivery. The plugin avoids automatic resends.
+An agent may delegate subtasks to a third agent. The same task cannot return to an earlier agent in the chain. Receipts cannot trigger new delegations. Turns that receive tasks or results cannot submit memory proposals and are excluded from memory and skill review. Delegated messages are excluded from user quotations.
 
 ## Skills
 
@@ -156,7 +248,7 @@ Send `/learn` and describe the workflow. The assistant shows the full draft or d
 
 ### Background skill suggestions
 
-When enabled, the plugin reviews a successfully completed Personal Chat turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
+When enabled, the plugin reviews a successfully completed Personal Assistant turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
 
 Open **Skill suggestions** (技能提议) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
 
@@ -186,11 +278,11 @@ Skill review uses the session's model. It has its own quota and statistics, meas
 
 ## On-demand tool loading
 
-With many MCP servers, sending every tool definition on each request can consume a large part of the context window. Enable **On-demand tool loading** (工具按需加载) to give new Personal Chats a short catalog of matching tools. By default, this includes the names and one-line summaries of tools matching `mcp__*`.
+With many MCP servers, sending every tool definition on each request can consume a large part of the context window. Enable **On-demand tool loading** (工具按需加载) to give new Personal Assistant sessions a short catalog of matching tools. By default, this includes the names and one-line summaries of tools matching `mcp__*`.
 
 The model calls `tool_search` by name or purpose. Matching tools become available on the next step and stay available for the session. The conversation records the discovery. Calls to tools that have yet to be loaded are rejected.
 
-This option requires DSH 0.2.3-alpha.4 or later within the supported versions. Earlier hosts declare all tools and disable the switch. Each Personal Chat locks its setting on first use, including across restarts and restores. Sessions that predate this feature keep the full tool list.
+This option requires DSH 0.2.3-alpha.4 or later within the supported versions. Earlier hosts declare all tools and disable the switch. Each Personal Assistant session locks its setting on first use, including across restarts and restores. Sessions that predate this feature keep the full tool list.
 
 These are the defaults in `cordis.patch.yml`.
 
@@ -212,6 +304,10 @@ These are the defaults in `cordis.patch.yml`.
 Each search adds a model round trip. New tools are appended to the list, keeping the system prompt and earlier request prefix stable for caching. Tool-specific instructions can still appear in the prompt before discovery. Sessions with Programmatic Tool Calling (PTC) keep the full tool list and log the reason.
 
 ## Scheduled tasks
+
+In DSH 0.3.0-alpha.1 and 0.3.0-rc.1, go to **Settings → Agent Plus → 自动化 · 执行位置与消息投递** to change the execution session and configure an optional IM, local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
+
+On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler and the same IM routes configured for the profile. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
 
 On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, and links. You can configure approved Bash scripts that run without a model and send conversation task results to IM. Other versions, including **0.3.0-alpha.1**, use DSH's built-in scheduler. See [scheduled task runs](docs/automation.md) for configuration.
 

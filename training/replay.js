@@ -97,7 +97,7 @@ export function* trainingRows(log, runtime, { format = 'trace', projections = []
       continue
     }
     const prefix = log.events.slice(0, event.seq)
-    const data = new runtime.ArraySessionData({ ...log, events: prefix })
+    const data = new runtime.ArraySessionData({ ...log, events: prefix }, runtime.sessionData)
     const session = runtime.Session.fromData(data, { mode: 'restore', projections })
     const header = session.requestHeader()
     if (!header) throw new Error('Missing request header at Session event ' + event.seq)

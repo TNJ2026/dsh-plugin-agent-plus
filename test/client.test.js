@@ -121,7 +121,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 14)
+  assert.equal(switches.length, 13)
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
   assert.match(mount.textContent, /每 9 轮.*每天最多 11 次/)
   assert.equal(switchFor('工具按需加载').disabled, true)
@@ -185,9 +185,251 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => toolSwitch.click())
   assert.deepEqual(toolSearchChanges, [{ enabled: true }])
   assert.equal(toolSwitch.checked, true)
-  assert.match(mount.textContent, /已开启，对之后新建的个人聊天会话生效/)
+  assert.match(mount.textContent, /已开启，对之后新建的个人助手会话生效/)
 
   state.byId.current.projectionValues.agentPreset = 'standard'
   onSessionsChanged()
   assert.equal(view, null)
+})
+
+test('agent manager filters the catalog and keeps edits across detail sections', async t => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true })
+  const { window } = dom
+  const { document } = window
+  globalThis.window = window
+  globalThis.document = document
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const mount = document.getElementById('root')
+  const root = createRoot(mount)
+  let view, dispose, memoryPage, settingsPage, selectedPanel, provider
+  const slots = new Map()
+  t.after(async () => {
+    await React.act(async () => root.unmount())
+    dispose?.()
+    window.close()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT
+  })
+  window.__ModuleLoader__ = { load({ factory }) {
+    dispose = factory(() => React).apply({
+      uiWorkspace: { openSession: () => assert.fail("unexpected session switch") },
+      layout: { selectPanel: id => { selectedPanel = id } },
+      inputTriggers: { registerSource: source => { provider = source; return () => { provider = null } } },
+      remote: { models: { catalog: async () => ({ ok: true, value: {
+        default: { provider: 'a', model: 'standard' }, failures: [{ name: 'Offline' }],
+        groups: ['a', 'b'].map(id => ({ id, name: 'Provider ' + id, models: [
+          { id: 'standard', name: 'Basic' },
+          { id: 'pro', name: 'Plus', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
+        ] })),
+      } }) } },
+      sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } },
+      slots: { inject: (_, setup) => setup(), register: (slot, component) => {
+        slots.set(slot.name, component)
+        if (slot.name === 'main' && slot.key === 'dsh-personal-context-agents') view = component
+        assert.notEqual(slot.key ?? slot.id, 'agent-plus-today')
+        if (slot.name === 'main' && slot.key === 'agent-plus-memory') memoryPage = component
+        if (slot.name === 'settings.section') settingsPage = component
+        return () => {}
+      } },
+    })
+  } }
+  const item = { id: 'one', name: '研究助手', role: '市场动态', enabled: true, version: 1, chatSearch: false, primarySearch: true,
+    agentPreset: 'dsh-personal-chat', workspaceId: 'demo', model: null, drafts: [], tasks: [], auxiliarySessions: [] }
+  const catalog = { cliModels: { 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
+    workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
+  const calls = []
+  let polls = 0
+  async function fetch(url, options) {
+    if (url.endsWith('/antigravity')) {
+      assert.deepEqual(JSON.parse(options.body), { action: 'connect' })
+      return Response.json({ models: [{ id: 'gemini-test-low', name: 'Gemini (Low)' }] })
+    }
+    if (url.endsWith('/claude')) {
+      return Response.json({ auth: 'Claude Code', models: [{ id: 'sonnet', name: 'Sonnet Test', reasoning: { efforts: [{ id: 'low', name: 'low' }] } }] })
+    }
+    if (url.endsWith('/codex')) {
+      assert.deepEqual(JSON.parse(options.body), { action: 'connect' })
+      return Response.json({ auth: 'chatgpt', models: [{ id: 'test-model', name: 'Codex Test' }] })
+    }
+    if (url.endsWith('/settings')) return Response.json({ scheduleNative: true, values: {}, limits: {}, tools: [] })
+    if (url.endsWith('/delivery')) {
+      const op = JSON.parse(options.body)
+      calls.push(op)
+      return Response.json({ tasks: [{ id: 't', title: '晨报', version: '1', history: [], target: { kind: 'new' },
+        rule: op.route ?? { enabled: false, channel: 'session', condition: 'success' } }], sessions: [] })
+    }
+    if (url.endsWith('/library')) {
+      const op = JSON.parse(options.body)
+      calls.push(op)
+      return Response.json({ agents: [item], workspaces: [], proposals: [], records: op.entry ? [{ id: 'm', ...op.entry }] : [],
+        revision: 'version', history: [], used: 0, limit: 2200 })
+    }
+    if (url.endsWith('/delegation')) {
+      const op = JSON.parse(options.body)
+      if (op.action === 'mentions') return Response.json({ sourceId: 'source', targets: [{ ...item, sessionId: 'fixed' }] })
+      if (op.action === 'mention') {
+        calls.push(op)
+        return Response.json({ status: 'queued' })
+      }
+      polls++
+      return Response.json({ items: [], enabled: true, targets: [{ id: 'two', name: '写作助手' }] })
+    }
+    assert.ok(url.endsWith('/agents'))
+    if (!options.body) return Response.json(catalog)
+    const change = JSON.parse(options.body)
+    if (change.action === 'statuses') return Response.json({ one: { children: 2 } })
+    if (change.action === 'directory') return Response.json({ items: [{ ...item, primary: 'fixed', auxiliary: ['aux'] }] })
+    calls.push(change)
+    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model })
+    return Response.json(item)
+  }
+  new Function('window', 'document', 'fetch', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(window, document, fetch)
+  const renderSlot = (name, sessionId) => React.act(async () => root.render(React.createElement(slots.get(name), { sessionId })))
+  assert.equal(slots.has('conversation.hero.frame'), false, 'new chats have no floating agent picker')
+  await renderSlot('conversation.hero.options', 'blank')
+  assert.equal(mount.childElementCount, 0, 'allocated blank chats have no agent picker')
+  await renderSlot('conversation.hero.options', 'fixed')
+  assert.match(mount.textContent, /固定会话/)
+  await renderSlot('sidebar.session.row.trailing', 'aux')
+  assert.equal(mount.querySelector('span').title, '研究助手 · 辅助会话')
+  await renderSlot('conversation.session.header.actions', 'fixed')
+  assert.match(mount.textContent, /固定会话/)
+  const session = { sessionId: 'aux' }
+  assert.deepEqual(await provider.candidates(session, { position: 'inline', query: '' }), [])
+  const [candidate] = await provider.candidates(session, { position: 'leading', query: '研究' })
+  const { claim } = provider.onPick({ session, candidate, position: 'leading' })
+  assert.equal(claim.token, '@研究助手 ')
+  assert.equal((await claim.submit(' ')).kind, 'error')
+  assert.equal((await claim.submit('测试')).kind, 'success')
+  assert.equal(calls.at(-1).sessionId, 'aux')
+  assert.equal(calls.at(-1).targetSessionId, 'fixed')
+  calls.length = 0
+  await React.act(async () => root.render(React.createElement(view)))
+  const click = async label => React.act(async () => {
+    const button = [...mount.querySelectorAll('button')].find(el => !el.closest('[hidden]') && (el.getAttribute('aria-label') || el.textContent).startsWith(label))
+    assert.ok(button, label)
+    button.click()
+  })
+  const fill = (selector, value) => React.act(async () => {
+    const input = mount.querySelector(selector)
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.doesNotMatch(mount.textContent, /日报助手/)
+  await click('已停用')
+  assert.match(mount.textContent, /日报助手/)
+  await click('全部')
+  await fill('input[type=search]', '无匹配')
+  assert.match(mount.textContent, /没有匹配/)
+  await fill('input[type=search]', '市场')
+  await click('研究助手')
+  assert.deepEqual([...mount.querySelectorAll('.ag-footer button')].map(button => button.textContent), ['关闭', '保存'])
+  await fill('.ag-form textarea', '行业动态')
+  assert.equal(polls, 0)
+  await click('工具与权限')
+  assert.match(mount.textContent, /当前对话的联网搜索服务尚未就绪/)
+  const checkbox = [...mount.querySelectorAll('label')].find(el => el.textContent === 'Bash 终端').querySelector('input')
+  await React.act(async () => checkbox.click())
+  await click('记忆')
+  assert.equal(calls.at(-1).agentId, item.id)
+  const hide = hidden => React.act(async () => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new window.Event('visibilitychange'))
+  })
+  await hide(true)
+  await hide(false)
+  assert.equal(polls, 0)
+  const detailTabs = mount.querySelector('[aria-label="智能体详情"][role="group"]')
+  assert.deepEqual([...detailTabs.querySelectorAll('button')].map(button => button.textContent),
+    ['基本信息', '工具与权限', '记忆'])
+  assert.doesNotMatch(mount.textContent, /发送委派|接收智能体|任务中心|更换固定会话|关联已有自动化任务|IM 私聊|配对码|IM 绑定/)
+  assert.ok(!calls.some(entry => entry.action === 'activity'))
+  assert.match(mount.textContent, /2 个子智能体执行中/)
+  assert.equal(window.getComputedStyle(mount.querySelector('.ag-form').parentElement).display, 'none')
+  await click('基本信息')
+  assert.equal(mount.querySelector('.ag-form textarea').value, '行业动态')
+  const models = mount.querySelector('.ag-models')
+  await React.act(async () => {
+    models.open = true
+    models.dispatchEvent(new window.Event('toggle'))
+  })
+  assert.equal(models.querySelectorAll('.ag-option').length, 5)
+  assert.match(models.textContent, /Offline/)
+  await click('Codex App Server')
+  assert.match(models.textContent, /Cached Codex/)
+  await click('重新连接 Codex')
+  assert.doesNotMatch(models.textContent, /Cached Codex/)
+  assert.match(models.textContent, /ChatGPT · 1 个模型/)
+  await click('Codex Test')
+  assert.match(models.querySelector('summary').textContent, /Codex App Server \/ Codex Test/)
+  await click('Claude Code')
+  await click('连接 Claude')
+  assert.doesNotMatch(models.textContent, /ChatGPT ·/)
+  await click('Sonnet Test')
+  assert.match(models.querySelector('summary').textContent, /Claude Code \/ Sonnet Test/)
+  assert.equal(models.querySelector('select').options[1].value, 'low')
+  await click('Antigravity')
+  await click('连接 Antigravity')
+  await click('Gemini (Low)')
+  assert.match(models.querySelector('summary').textContent, /Antigravity \/ Gemini/)
+  assert.equal(models.querySelector('select'), null)
+  await click('Codex App Server')
+  assert.match(models.textContent, /ChatGPT · 1 个模型/)
+  await click('DSH 原生模型')
+  await fill('.ag-model-search input', 'Provider b')
+  assert.equal(models.querySelectorAll('.ag-option').length, 3)
+  await click('Plus')
+  assert.match(models.querySelector('summary').textContent, /Provider b \/ Plus/)
+  const effort = models.querySelector('select')
+  await React.act(async () => {
+    effort.value = 'high'
+    effort.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await click('保存')
+  assert.deepEqual(calls.find(entry => entry.action === 'edit').model, { provider: 'b', model: 'pro', reasoningEffort: 'high' })
+  assert.equal(calls.find(entry => entry.action === 'edit').role, '行业动态')
+  assert.equal(calls.find(entry => entry.action === 'edit').prompt, '市场动态')
+  assert.deepEqual(calls.find(entry => entry.action === 'edit').deny, ['bash'])
+  await click('Basic')
+  assert.equal(models.querySelector('select'), null)
+  await click('默认模型')
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').model, null)
+  assert.equal(calls.findLast(entry => entry.action === 'edit').resetModel, true)
+  await click('关闭面板')
+  await click('新建智能体')
+  assert.equal(mount.querySelector('.ag-form textarea').labels[0].firstChild.textContent, '描述')
+  assert.equal(mount.querySelector('.ag-form input').value, '')
+  assert.equal(mount.querySelector('button[type=submit]').disabled, true)
+  await React.act(async () => root.render(React.createElement(memoryPage)))
+  await click('＋ 新建')
+  await fill('textarea', '归档测试记忆')
+  await click('保存记忆')
+  assert.match(mount.textContent, /归档测试记忆/)
+  await React.act(async () => root.render(React.createElement(settingsPage)))
+  assert.doesNotMatch(mount.textContent, /智能体 IM 私聊/)
+  assert.match(mount.textContent, /定时任务 IM 投递/)
+  const panel = mount.querySelector('.ap-delivery')
+  await React.act(async () => {
+    panel.open = true
+    panel.dispatchEvent(new window.Event('toggle'))
+  })
+  const channel = [...panel.querySelectorAll('select')].find(el => el.querySelector('option[value=file]'))
+  await React.act(async () => {
+    channel.value = 'file'
+    channel.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await click('保存投递')
+  assert.equal(calls.at(-1).route.channel, 'file')
+  await renderSlot('conversation.session.header.actions', 'aux')
+  mount.querySelector('button').click()
+  assert.equal(selectedPanel, 'dsh-personal-context-agents')
+  await React.act(async () => root.render(React.createElement(view)))
+  assert.ok(mount.querySelector('textarea'))
+
+  selectedPanel = undefined
+  window.dispatchEvent(new window.CustomEvent('dsh-agent-plus:open-agent', { detail: 'one' }))
+  assert.equal(selectedPanel, 'dsh-personal-context-agents')
 })

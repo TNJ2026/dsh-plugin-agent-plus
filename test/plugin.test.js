@@ -28,7 +28,7 @@ async function mount(t, sessions = [], services = {}) {
   const tools = new Map()
   const events = new Map()
   const cleanup = []
-  let section
+  let section, runtime
   t.after(async () => {
     for (const dispose of cleanup.reverse()) await dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -37,6 +37,7 @@ async function mount(t, sessions = [], services = {}) {
     profileContext: { dir },
     get: name => name === 'agentPresets' ? { presetForSession: current => current.preset, ...services.agentPresets } : services[name],
     inject(dependencies, use) {
+      if (dependencies.length === 1 && dependencies[0] === 'llm' && services.llm?.registerAdapter) cleanup.push(use({ llm: services.llm }))
       if (dependencies[0] === 'skills') {
         use({
           effect: register => cleanup.push(register()),
@@ -58,7 +59,7 @@ async function mount(t, sessions = [], services = {}) {
       tools.set(tool.name, tool)
       return () => tools.delete(tool.name)
     } },
-    systemPrompt: { section: definition => { section = definition } },
+    systemPrompt: { context: definition => { runtime = definition }, section: definition => { section = definition } },
     on: (event, listener) => {
       events.set(event, listener)
       return () => events.delete(event)
@@ -69,8 +70,15 @@ async function mount(t, sessions = [], services = {}) {
       if (!current) throw Object.assign(new Error('Missing session'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
       return inspect(current)
     } },
-    storageDomain: { async open({ tables }) {
+    storageDomain: { async open({ name, tables }) {
       const records = new Map()
+      if (tables.catalog && services.catalogs?.[name]) {
+        records.set('available', tables.catalog.valueSchema.parse(services.catalogs[name]))
+      }
+      if (tables.agents && services.legacyAgent) {
+        const row = tables.agents.valueSchema.parse(services.legacyAgent)
+        records.set(row.id, row)
+      }
       return { close: async () => {}, table: name => ({
         get: id => records.get(id), entries: () => records.entries(),
         put: async (id, value) => records.set(id, tables[name].valueSchema.parse(value)),
@@ -87,6 +95,8 @@ async function mount(t, sessions = [], services = {}) {
   }
   return {
     dir,
+    hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
+    runtime,
     skills,
     prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
     step: (current, signal, decision = enter) => events.get('agent/pre-step')({ agent: { session: current }, signal }, async () => decision),
@@ -263,7 +273,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const services = {
     workspaceRegistry: { get: id => id === workspace.id ? workspace : undefined, list: () => [workspace] },
     agents: { get: id => agents.get(id) },
-    agentPresets: { list: async () => [{ id: 'dsh-personal-chat' }, { id: 'alternate-preset' }] },
+    agentPresets: { list: async () => [{ id: 'dsh-personal-chat' }, { id: 'alternate-preset' }, { id: 'chat' }] },
     schedule: {
       catalog: async () => taskRows,
       view: async ({ id }) => taskRows.find(task => task.id === id),
@@ -321,6 +331,9 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
       return { sessionId, agentPreset }
     },
   }
+  const chat = { id: randomUUID(), name: 'Chat', workspaceId: workspace.id, role: 'Chat role',
+    model: null, agentPreset: 'chat', version: 1, enabled: true, memoryGeneration: 0, refresh: 0, drafts: {} }
+  services.legacyAgent = chat
   host = await mount(t, sessions, services)
   services.sessionQuery = { async inspectSession(sessionId, inspect) {
     const current = sessions.find(candidate => candidate.id === sessionId)
@@ -342,6 +355,15 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const b = await open(right)
   assert.equal(creates, 2)
   assert.notEqual(a.sessionId, b.sessionId)
+  await t.test('search readiness follows the active DSH provider and agent picker independently', async () => {
+    services.web = { searchReady: async provider => provider === 'test' }
+    const detail = await request({ action: 'detail', id: left.id })
+    assert.equal(detail.primarySearch, true)
+    assert.equal(detail.chatSearch, false)
+    services.web.searchReady = async () => { throw new Error('unavailable') }
+    assert.equal((await request({ action: 'detail', id: left.id })).chatSearch, undefined)
+    delete services.web
+  })
   const agentA = agents.get(a.sessionId)
   const agentB = agents.get(b.sessionId)
   assert.equal((await host.managedStep(agentA, earlyRequest.signal, earlyRequest.selection, [
@@ -384,6 +406,84 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const auxiliary = await request(auxRequest)
   assert.deepEqual(await request(auxRequest), auxiliary)
   assert.equal((await host.runTool(agents.get(auxiliary.sessionId).session, 'memory_search', query)).results.length, 1)
+  await t.test('only a blank owned conversation can restore the configured preset', async () => {
+    const session = agents.get(auxiliary.sessionId).session
+    const original = session.preset
+    session.preset = 'alternate-preset'
+    services.agentPresets.select = async (agent, choice) => { agent.session.preset = choice }
+    const restore = { action: 'restorePreset', id: left.id, sessionId: auxiliary.sessionId }
+    assert.equal((await host.request('agents', { ...restore, id: right.id })).status, 409)
+    assert.equal(session.preset, 'alternate-preset')
+    await request(restore)
+    assert.equal(session.preset, original)
+    delete services.agentPresets.select
+  })
+  await t.test('native Team and subagent state respect conversation boundaries', async () => {
+    const switchTeam = { action: 'team', id: left.id, sessionId: auxiliary.sessionId, enabled: true }
+    assert.equal((await host.request('agents', switchTeam)).status, 503)
+    const enabled = new Set()
+    let disposed = 0
+    services.agentTeams = {
+      isEnabled: agent => enabled.has(agent.session.id),
+      setEnabled: (agent, state) => state ? enabled.add(agent.session.id) : enabled.delete(agent.session.id),
+    }
+    services.sessionQuery.observeSession = async sid => ({
+      projections: { values: {
+        agentTeam: { enabled: enabled.has(sid), tasks: enabled.has(sid) ? [
+          { id: 't1', subject: 'Review', status: 'pending', ready: false, description: 'private' },
+          { id: 't2', subject: 'Write', status: 'deleted' },
+        ] : [] },
+        subagentTiming: { lastTurnCompleted: true },
+      } },
+      [Symbol.dispose]() { disposed++ },
+    })
+    services.subagents = { listDescendants: async sid => sid === auxiliary.sessionId
+      ? [{ kind: 'child', id: 'child', mode: 'continuable', label: 'Assistant', activity: 'inactive' },
+        { kind: 'diagnostic', id: 'missing' }, { kind: 'child', id: 'external', mode: 'external' }] : [] }
+    assert.equal((await host.request('agents', { ...switchTeam, sessionId: b.sessionId })).status, 409)
+    assert.deepEqual(await request(switchTeam), { enabled: true })
+    agentA.status = 'running'
+    const activity = await request({ action: 'activity', id: left.id })
+    assert.equal(activity.sessions.length, 2)
+    const [primary, aux] = activity.sessions
+    assert.equal(primary.enabled, false)
+    assert.equal(primary.status, 'running')
+    assert.equal((await request({ action: 'statuses' }))[left.id].running, 1)
+    assert.equal(aux.enabled, true)
+    assert.deepEqual(aux.tasks, [{ id: 't1', subject: 'Review', status: 'blocked' }])
+    assert.deepEqual(aux.children.map(c => c.status), ['completed', 'unavailable', 'external'])
+    assert.equal(disposed, 3)
+    assert.deepEqual(await request({ ...switchTeam, enabled: false }), { enabled: false })
+    delete agentA.status
+    delete services.agentTeams
+    delete services.subagents
+    delete services.sessionQuery.observeSession
+  })
+  await t.test('binding changes only the selected native task target after checking its workspace and revision', async () => {
+    const updatedAt = '2026-12-12T09:00:00.000Z'
+    const source = { id: 'native', title: 'Test', status: 'paused', updatedAt,
+      target: { kind: 'new', create: { cwd: directory } }, timing: { kind: 'every', every_seconds: 600 } }
+    const n = taskRows.length
+    taskRows.push(source, { ...source, id: 'other', target: { kind: 'new', create: { cwd: '/other' } } },
+      { ...source, id: 'taken', target: { kind: 'session', sessionId: b.sessionId } },
+      { ...source, id: 'busy', executionActive: true }, { ...source, id: 'ended', status: 'ended' })
+    const available = await request({ action: 'availableTasks', id: left.id })
+    assert.deepEqual(available.items.map(t => t.id), ['native'])
+    const bind = { action: 'bindTask', id: left.id, sessionId: auxiliary.sessionId, taskId: source.id,
+      expectedUpdatedAt: updatedAt, kind: 'new', from: null }
+    for (const patch of [{ sessionId: b.sessionId }, { expectedUpdatedAt: '2026-12-11T09:00:00.000Z' },
+      { taskId: 'other' }, { taskId: 'busy' }, { taskId: 'taken', kind: 'session', from: b.sessionId }]) {
+      assert.equal((await host.request('agents', { ...bind, ...patch })).status, 409)
+    }
+    assert.equal(source.target.kind, 'new')
+    await request(bind)
+    assert.equal(source.target.sessionId, auxiliary.sessionId)
+    assert.equal(source.status, 'paused')
+    assert.equal(source.timing.every_seconds, 600)
+    assert.deepEqual((await request({ action: 'activity', id: left.id })).tasks.map(t => t.id), ['native'])
+    assert.equal((await host.request('agents', bind)).status, 409)
+    taskRows.splice(n)
+  })
   agentA.session.recordUser('isolated-history-A')
   agentB.session.recordUser('isolated-history-B')
   const history = await host.runTool(agents.get(auxiliary.sessionId).session, 'agent_session_search', { query: 'isolated-history' })
@@ -400,6 +500,10 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const moveRequest = { action: 'replaceFixed', id: right.id, expectedSessionId: b.sessionId, requestId: randomUUID() }
   const newFixed = await request(moveRequest)
   assert.deepEqual(await request(moveRequest), newFixed)
+  const entry = (await request({ action: 'directory' })).items.find(item => item.id === right.id)
+  assert.equal(entry.primary, newFixed.sessionId)
+  assert.ok(entry.auxiliary.includes(b.sessionId))
+  for (const field of ['prompt', 'role', 'drafts', 'memory']) assert.equal(field in entry, false)
   const afterReplace = await request({ action: 'detail', id: right.id })
   assert.deepEqual(afterReplace.tasks, [])
   const earlier = afterReplace.auxiliarySessions.find(row => row.sessionId === b.sessionId)
@@ -421,6 +525,47 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     model: null, agentPreset: 'alternate-preset' })
   const alternative = agents.get((await open(alt)).sessionId)
   assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*Use memory_search/)
+
+  const catalog = await request()
+  assert.deepEqual(catalog.presets.map(entry => entry.id), ['dsh-personal-chat', 'alternate-preset'])
+  const blocked = await host.request('agents', { action: 'create', name: 'New', workspaceId: workspace.id,
+    role: 'New role', model: null, agentPreset: 'chat' })
+  assert.equal(blocked.status, 400)
+  const native = agents.get((await open(chat)).sessionId)
+  const signal = new AbortController().signal
+  assert.equal(host.assemble(native, signal), '')
+  assert.equal(host.runtime.required, true)
+  assert.match(host.runtime.text({ agent: native, signal }), /Chat role/)
+  assert.equal(host.runtime.text({ agent: alternative, signal }), '')
+  assert.equal(host.runtime.text({ agent: { session: { id: 'ordinary' } }, signal }), '')
+
+  const customAgent = await request({ action: 'create', name: 'Agent', role: 'display only', prompt: 'system only',
+    avatar: '💻', deny: ['skill:restricted', 'mcp:demo', 'bash'], workspaceId: workspace.id, model: null })
+  const live = agents.get((await open(customAgent)).sessionId)
+  const text = host.assemble(live, new AbortController().signal)
+  assert.match(text, /system only/)
+  assert.doesNotMatch(text, /display only/)
+  const guard = live.calls[0]
+  assert.ok(guard({ name: 'bash' }))
+  assert.ok(guard({ name: 'mcp__demo__search' }))
+  assert.equal(guard({ name: 'mcp__other__search' }), undefined)
+  assert.ok(guard({ name: 'skill', arguments: { name: 'restricted' } }))
+  assert.equal(guard({ name: 'skill', arguments: { name: 'allowed' } }), undefined)
+  const changedAgent = await request({ action: 'edit', id: customAgent.id, version: 1, name: 'Agent', role: 'display only',
+    prompt: 'system only', deny: [], enabled: true, model: null })
+  assert.equal(guard({ name: 'bash' }), undefined)
+  const lifecycle = (action, row) => request({ action, id: row.id, version: row.version })
+  const copy = await lifecycle('copy', changedAgent)
+  assert.notEqual(copy.id, customAgent.id)
+  assert.equal(copy.sessionId, undefined)
+  assert.equal(copy.prompt, 'system only')
+  assert.equal((await host.request('agents', { action: 'delete', id: copy.id, version: copy.version })).status, 409)
+  const archived = await lifecycle('archive', copy)
+  assert.equal(archived.enabled, false)
+  assert.equal((await lifecycle('restore', archived)).archived, false)
+  await lifecycle('delete', await lifecycle('archive', changedAgent))
+  assert.ok(guard({ name: 'read' }))
+  assert.equal((await request()).items.some(item => item.id === customAgent.id), false)
 
   const fixedB = agents.get(newFixed.sessionId)
   const editModel = (version, model, extra = {}) => request({ action: 'edit', id: right.id,
@@ -451,11 +596,44 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
   await request({ action: 'refresh', id: left.id })
   assert.match(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
+  const linked = ['restore', 'manual', 'changed', 'moved'].map(id => ({ id, updatedAt: 'v1',
+    active: id !== 'manual', target: { kind: 'session', sessionId: a.sessionId } }))
+  taskRows.push(...linked)
   const disabledProposal = await host.propose(agentA.session, 'disabled-535')
-  await request({ action: 'edit', id: left.id, version: left.version, name: 'A', role: 'A角色', enabled: false, model: null })
+  const toggle = { action: 'edit', id: left.id, name: 'A', role: 'A角色', model: null }
+  const disabled = await request({ ...toggle, version: left.version, enabled: false, pauseTasks: true })
+  assert.equal(disabled.warning, undefined)
+  assert.deepEqual(linked.map(t => t.active), [false, false, false, false])
   assert.equal((await host.request('approvals', { id: disabledProposal.approvalId, decision: 'approve' })).status, 409)
   assert.equal((await host.runTool(agentA.session, 'memory_search', query)).results.length, 1)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
+  linked[2].updatedAt = 'v2'
+  linked[3].target.sessionId = b.sessionId
+  const resumed = await request({ ...toggle, version: disabled.version, enabled: true, resumeTasks: true })
+  assert.match(resumed.warning, /2 个任务/)
+  assert.deepEqual(linked.map(t => t.active), [true, false, false, false])
+  await request({ ...toggle, version: resumed.version, enabled: false })
+  assert.equal(linked[0].active, true)
+
+  // Listing recipients must not create sessions. The first send initializes both once.
+  const sender = await create('Sender')
+  const recipient = await create('Recipient')
+  const deliveries = []
+  services.sessionController.prompt = async input => deliveries.push(input)
+  services.sessions = { get: id => agents.get(id)?.session, flush: async () => true }
+  const delegate = async data => (await host.request('delegation', data)).json()
+  const initialCreates = creates
+  const listing = await delegate({ action: 'list', sourceId: sender.id })
+  assert.ok(listing.targets.some(item => item.id === recipient.id))
+  assert.equal(creates, initialCreates)
+  const send = (from, to) => delegate({ action: 'send', sourceId: from.id, targetId: to.id,
+    requestKey: randomUUID(), task: 'Review this change' })
+  const forward = await send(sender, recipient)
+  assert.equal(forward.targetId, recipient.id, JSON.stringify(forward))
+  const reverse = await send(recipient, sender)
+  assert.equal(creates, initialCreates + 2)
+  assert.equal(reverse.targetSessionId, forward.sourceSessionId)
+  assert.deepEqual(deliveries.map(row => row.sessionId), [forward.targetSessionId, forward.sourceSessionId])
 })
 
 test('interrupted claims are reconciled from durable splices and ignore resumed or canceled input', () => {
@@ -485,7 +663,12 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 14)
+  assert.equal(Object.keys(initial.values).length, 13)
+  assert.equal(host.hasRoute('agents'), true)
+  assert.equal(host.hasRoute('agent-im'), false)
+  assert.equal(Object.hasOwn(initial.values, 'agentIm'), false)
+  assert.equal(initial.values.scheduleIm, true)
+  assert.equal((await host.request('settings', { key: 'agentIm', enabled: true })).status, 400)
   assert.equal(initial.values.reviewEnabled, true)
   assert.equal(initial.values.skillReviewEnabled, false)
   assert.equal(initial.values.reviewCorrectionTrigger, false)
@@ -527,4 +710,96 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
   assert.equal(restored.enabled('skillReviewEnabled'), true)
   assert.ok(restored.since('skillReviewEnabled') > 0)
   assert.equal(restored.enabled('soul'), false)
+})
+
+test('memory library isolates workspaces, rejects stale writes and restores prior content', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'memory-library-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = await mount(t, [], { workspaceRegistry: { list: () => [{ id: 'w', path: dir }] } })
+  const call = async (op, status = 200) => {
+    const response = await host.request('library', op)
+    const body = await response.json()
+    assert.equal(response.status, status, JSON.stringify(body))
+    return body
+  }
+  const initial = await call({ action: 'list' })
+  const add = { action: 'save', revision: initial.revision, ids: [], entry: { content: 'alpha', importance: 3, expires: '2027-01-01' } }
+  const added = await call(add)
+  const record = added.records.at(-1)
+  assert.equal(record.importance, 3)
+  assert.equal(record.expires, '2027-01-01')
+  await call(add, 409)
+  await call({ ...add, entry: { content: 'untrusted\n§\nentry' } }, 400)
+  await call({ ...add, entry: { content: '<!-- dsh-memory-record:bad -->' } }, 400)
+  const next = await call({ ...add, ids: [record.id], revision: added.revision, entry: { content: 'beta', onDemand: true } })
+  assert.equal(next.used, initial.used)
+  const restored = await call({ action: 'restore', revision: next.revision, id: next.history[0].id })
+  assert.equal(restored.records.at(-1).content, 'alpha')
+  const imported = await call({ action: 'import', revision: restored.revision, entries: [{ content: 'alpha' }, { content: 'gamma' }] })
+  assert.equal(imported.records.length, initial.records.length + 2)
+  const merged = await call({ ...add, revision: imported.revision, ids: imported.records.slice(-2).map(r => r.id),
+    entry: { content: 'alpha gamma' } })
+  assert.equal(merged.records.length, initial.records.length + 1)
+  await host.runTool(session('id', personalPreset, '', dir), 'memory_search', { query: 'gamma' })
+  assert.equal((await call({ action: 'list' })).records.at(-1).recall.count, 1)
+  const space = await call({ action: 'list', workspaceId: 'w' })
+  assert.deepEqual(space.records, [])
+  const scoped = await call({ ...add, workspaceId: 'w', revision: space.revision })
+  assert.equal(scoped.records[0].onDemand, true)
+  assert.equal((await call({ action: 'list' })).revision, merged.revision)
+  await call({ action: 'list', workspaceId: 'missing' }, 404)
+  await call({ action: 'list', agentId: randomUUID() }, 404)
+})
+
+test('semantic analysis is advisory and only accepts IDs from the current selection', async t => {
+  const services = {
+    agentDefaultModel: { currentSelection: () => ({ provider: 'fake', model: 'mock' }) },
+    llm: { async *stream({ messages }) {
+      const rows = JSON.parse(messages[0].content[0].text)
+      assert.equal(rows.length, 2)
+      const tip = { kind: '补充', ids: rows.map(row => row.id), reason: 'same topic', content: 'new' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: JSON.stringify([tip, { ...tip, ids: ['foreign', 'id'] }]) } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } },
+  }
+  const host = await mount(t, [], services)
+  const library = async data => (await host.request('library', data)).json()
+  const initial = await library({ action: 'list' })
+  const added = await library({ action: 'import', revision: initial.revision, entries: [{ content: 'a' }, { content: 'b' }] })
+  const result = await library({ action: 'analyze', revision: added.revision, ids: added.records.slice(-2).map(r => r.id) })
+  assert.equal(result.suggestions.length, 1)
+  assert.equal((await library({ action: 'list' })).revision, added.revision)
+})
+
+test('chat advertises agents only while private CLI catalogs validate agent settings and resolve calls', async t => {
+  const adapters = new Map()
+  const workspace = { id: 'work', title: 'Work', sessionIds: [] }
+  const catalogs = {}
+  for (const slug of ['codex', 'claude', 'antigravity']) {
+    catalogs['dsh_agent_plus_' + slug] = [{ provider: 'agent-plus-' + slug, id: slug + '-model', name: slug }]
+  }
+  const llm = {
+    registerAdapter([id], adapter) {
+      adapters.set(id, adapter)
+      return () => adapters.delete(id)
+    },
+    resolveModelInfo: (provider, model) => adapters.get(provider).resolveModel(provider, model),
+    resolveCallConfig: choice => llm.resolveModelInfo(choice.provider, choice.model),
+    isModelInCatalog: async provider => provider === 'native',
+  }
+  const { request } = await mount(t, [], { catalogs, llm, sessionController: {}, sessionQuery: {},
+    workspaceRegistry: { get: () => workspace, list: () => [workspace] } })
+  const { cliModels } = await (await request('agents')).json()
+  const create = (provider, model) => request('agents', { action: 'create', workspaceId: workspace.id,
+    role: 'Review', name: provider, model: { provider, model } })
+  for (const [{ provider, id }] of Object.values(catalogs)) {
+    assert.equal(cliModels[provider][0].id, id)
+    assert.deepEqual(await adapters.get(provider).listModels(provider), [])
+    assert.equal((await create(provider, 'unknown')).status, 400)
+    assert.equal((await create(provider, id)).status, 200)
+    assert.equal((await adapters.get(provider).prepareCall(provider, id)).model.id, id)
+  }
+  const agents = await adapters.get('agent-plus-agents').listModels()
+  assert.equal(agents.length, 3)
+  assert.ok(agents.every(row => row.provider === 'agent-plus-agents'))
 })

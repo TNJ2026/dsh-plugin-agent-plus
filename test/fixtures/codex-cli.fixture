@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+const fs = require('node:fs')
+const readline = require('node:readline')
+const { randomUUID } = require('node:crypto')
+const write = frame => console.log(JSON.stringify(frame))
+let config, nextTool
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (process.env.DSH_CODEX_TEST_LOG) fs.appendFileSync(process.env.DSH_CODEX_TEST_LOG, line + '\n')
+  if (!method && id === 800) return nextTool()
+  if (!method || !id) return
+  const reply = result => write({ id, result })
+  if (method === 'initialize') return reply({})
+  if (method === 'account/read') return reply({ account: { type: 'chatgpt', email: 'private@example.com' } })
+  if (method === 'model/list') return reply({ data: [
+    { model: 'codex-test', displayName: 'Codex Test', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
+    { model: 'hidden', hidden: true },
+  ] })
+  if (method === 'config/read') return reply({ config: { mcp_servers: { test: {} } } })
+  if (method === 'mcpServerStatus/list') return reply({ data: [{ runtimeStatus: config.test.enabled ? 'connected' : 'disabled' }] })
+  if (method === 'thread/start' || method === 'thread/resume') {
+    config = params.config.mcp_servers
+    return reply({ thread: { id: params.threadId || randomUUID() }, modelProvider: 'openai', approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false } })
+  }
+  if (method === 'turn/start') {
+    const ids = { threadId: params.threadId, turnId: 'turn-1', itemId: 'answer' }
+    const notify = (method, fields) => write({ method, params: { ...ids, ...fields } })
+    notify('item/agentMessage/delta', { delta: 'CODEX_' })
+    reply({ turn: { id: ids.turnId } })
+    if (params.input[0].text === 'WAIT') return
+    write({ method: 'item/commandExecution/requestApproval', id: 999, params: ids })
+    notify('item/agentMessage/delta', { threadId: 'foreign', delta: 'LEAK' })
+    if (params.input[0].text === 'TOOLS') {
+      const queue = [
+        ['dsh_tools', { name: '' }],
+        ['dsh_tools', { name: 'read' }],
+        ['dsh_call', { name: 'unknown', args: '{}' }],
+        ['dsh_call', { name: 'write', args: '{}' }],
+        ['dsh_call', { name: 'read', args: '[]' }],
+        ['dsh_call', { name: 'read', args: '{"file_path":"demo"}' }],
+        ['dsh_call', { name: 'read', args: '{"file_path":"again"}' }],
+      ]
+      let n = 0
+      nextTool = () => {
+        if (!queue.length) return finish()
+        const [tool, args] = queue.shift()
+        write({ method: 'item/tool/call', id: 800, params: { ...ids, callId: 'call-' + ++n, namespace: null, tool, arguments: args } })
+      }
+      write({ method: 'item/tool/call', id: 888, params: { ...ids, threadId: 'foreign', callId: 'spoof' } })
+      return nextTool()
+    }
+    finish()
+    function finish() {
+      notify('item/agentMessage/delta', { delta: 'OK' })
+      notify('item/completed', { item: { id: 'answer', type: 'agentMessage', text: 'CODEX_OK' } })
+      notify('turn/completed', { turn: { id: ids.turnId, status: 'completed', items: [] } })
+    }
+  }
+})

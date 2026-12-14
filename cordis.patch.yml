@@ -10,7 +10,7 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: dsh-personal-chat
-        name: 个人聊天
+        name: 个人助手
         description: 使用个人上下文和标准模式的工具。
         order: 5
         # Keep these rows aligned with DSH 0.2.2-rc.5's built-in standard preset.

@@ -21,4 +21,4 @@
       disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
     - id: personal-schedule-im
       name: ./automation/im-results.js
-      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4' && !requireVersion?.startsWith('0.3.'); })()"

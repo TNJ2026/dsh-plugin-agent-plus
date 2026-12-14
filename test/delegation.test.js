@@ -101,6 +101,9 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
   const receipt = { ...records.get(task.id), id: 'second', status: 'completed', returnStatus: 'unknown',
     replyId: 'reply-2', checks: undefined, nextCheckAt: undefined }
   records.set(receipt.id, receipt)
+  // External fixtures enter the pending index when persisted state is reopened.
+  await plugin.close()
+  plugin = await start()
   const tick = async ms => {
     t.mock.timers.tick(ms)
     await new Promise(resolve => setImmediate(resolve))
@@ -116,4 +119,98 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
   assert.equal((await api({ action: 'check', id: task.id })).status, 'queued')
   assert.equal((await api({ action: 'check', id: receipt.id })).returnStatus, 'delivered')
   assert.equal(sends, 1)
+})
+
+test('chat mentions and mutual delegation work by default, recheck bindings and deduplicate submissions', async t => {
+  const agent = sessionId => ({ id: crypto.randomUUID(), name: sessionId, sessionId, phase: 'ready', enabled: true })
+  const a = agent('primary')
+  const b = agent('target')
+  const agents = [a, b]
+  const managed = {
+    list: () => agents,
+    get: id => agents.find(item => item.id === id),
+    bySession: id => id === 'aux' ? { ...a, sessionId: id, auxiliaryBinding: true } : agents.find(item => item.sessionId === id),
+  }
+  const workspace = { sessionIds: ['primary', 'target', 'aux', 'ordinary', 'child'] }
+  const sends = []
+  const services = {
+    sessions: { get: id => ({ header: id === 'child' ? { origin: 'subagent' } : {}, snapshotEvents: () => [] }), flush: async () => true },
+    workspaceRegistry: { list: () => [workspace], archivedSessionIds: [] },
+    sessionController: { prompt: async input => sends.push(input) },
+  }
+  const ctx = {
+    get: name => services[name], logger: { warn() {} },
+    storageDomain: { open: spec => ({ close() {}, table(name) {
+      const table = new Map()
+      return { get: id => table.get(id), entries: () => table.entries(),
+        put: (id, value) => table.set(id, spec.tables[name].valueSchema.parse(value)) }
+    } }) },
+  }
+  const plugin = await openAgentDelegation(ctx, managed)
+  t.after(() => plugin.close())
+  let fetch
+  plugin.registerRoute({ logger: { warn: (...args) => assert.fail(args.join(' ')) },
+    connection: { fetch: { register: route => { fetch = route.fetch } } } })
+  const api = async data => (await fetch(new Request('http://localhost/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+  }))).json()
+  const targets = sessionId => api({ action: 'mentions', sessionId })
+  for (const id of ['child', 'missing']) assert.deepEqual((await targets(id)).targets, [])
+  assert.deepEqual((await targets('primary')).targets.map(t => t.id), [b.id])
+  assert.deepEqual((await targets('target')).targets.map(t => t.id), [a.id])
+  const ordinary = await targets('ordinary')
+  assert.deepEqual(ordinary.targets.map(item => item.id), [a.id, b.id])
+  const task = { action: 'mention', sourceId: ordinary.sourceId, sessionId: 'ordinary', targetId: b.id,
+    targetSessionId: b.sessionId, task: 'test', requestKey: crypto.randomUUID() }
+  b.enabled = false
+  assert.equal((await api(task)).code, 'DELEGATION_NOT_READY')
+  b.enabled = true
+  assert.equal((await api({ ...task, targetSessionId: 'previous' })).code, 'DELEGATION_CHANGED')
+  assert.equal((await api({ ...task, sessionId: 'aux' })).code, 'DELEGATION_CHANGED')
+  assert.equal(sends.length, 0)
+  const result = await api(task)
+  assert.equal(result.sourceSessionId, 'ordinary')
+  assert.equal((await api(task)).id, result.id)
+  assert.equal(sends.length, 1)
+  assert.equal((await targets('aux')).targets[0].id, b.id)
+  const aux = { ...task, sessionId: 'aux', sourceId: a.id, requestKey: crypto.randomUUID() }
+  a.deny = ['agent_delegate']
+  assert.equal((await api(aux)).code, 'DELEGATION_CHANGED')
+  a.deny = []
+  assert.equal((await api(aux)).sourceSessionId, 'aux')
+  assert.equal(sends.length, 2)
+  const send = (from, to) => api({ action: 'send', sourceId: from.id, targetId: to.id, task: 'test', requestKey: crypto.randomUUID() })
+  assert.equal((await send(a, a)).code, 'DELEGATION_SELF')
+  assert.equal((await send(a, b)).targetSessionId, b.sessionId)
+  assert.equal((await send(b, a)).targetSessionId, a.sessionId)
+  const c = { id: crypto.randomUUID(), name: 'C', enabled: true }
+  agents.push(c)
+  managed.openPrimary = async id => {
+    assert.equal(id, c.id)
+    Object.assign(c, { sessionId: 'third', phase: 'ready' })
+  }
+  const fresh = (await targets('ordinary')).targets.find(t => t.id === c.id)
+  assert.equal(fresh.sessionId, null)
+  assert.equal((await api({ ...task, requestKey: crypto.randomUUID(), targetId: c.id, targetSessionId: null })).targetSessionId, 'third')
+  const tools = new Map()
+  plugin.registerTools({ effect: fn => fn(), tools: { register: tool => tools.set(tool.name, tool) } })
+  const run = async (owner, target, parent) => JSON.parse(await tools.get('agent_delegate').execute({
+    target_id: target.id, task: 'subtask', request_key: crypto.randomUUID(),
+  }, { signal: new AbortController().signal, agent: { session: { id: owner.sessionId, snapshotEvents: () => parent
+    ? [{ type: 'user/message', data: { source: { rpcId: parent } } }] : [] } } }))
+  const first = await run(a, b)
+  assert.equal(first.targetId, b.id)
+  const second = await run(b, c, first.id)
+  assert.equal(second.targetId, c.id)
+  assert.equal((await run(c, a, second.id)).code, 'DELEGATION_CYCLE')
+  assert.equal((await run(b, a, first.id)).code, 'DELEGATION_CYCLE')
+  assert.equal((await run(b, a, 'delegate-reply-' + crypto.randomUUID())).code, 'DELEGATION_RECEIPT')
+  assert.equal((await run(b, a)).targetId, a.id)
+  const direct = { ...a, sessionId: 'ordinary', direct: true }
+  managed.effective = id => id === 'ordinary' ? direct : managed.bySession(id)
+  assert.equal((await run(direct, b)).sourceSessionId, 'ordinary')
+  assert.deepEqual((await targets('ordinary')).targets.map(t => t.id), [b.id, c.id])
+  c.archived = true
+  services.workspaceRegistry.archivedSessionIds.push('target')
+  assert.deepEqual((await targets('aux')).targets, [])
 })

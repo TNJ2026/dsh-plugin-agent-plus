@@ -147,7 +147,15 @@ async function main() {
     || !values.input?.length || !values.output || !['trace', 'sft'].includes(values.format)) throw new Error(usage)
   const load = fromAnchor(values.runtime ? resolve(values.runtime) : import.meta.url)
   const runtime = await loadReplay(load)
-  if (command === 'batch') return runBatch(values, load, runtime)
+  try {
+    if (command === 'batch') return await runBatch(values, load, runtime)
+    await exportSessions(values, load, runtime)
+  } finally {
+    await runtime.close()
+  }
+}
+
+async function exportSessions(values, load, runtime) {
   let skipped = 0
   const sessions = new Set()
   async function* rows() {

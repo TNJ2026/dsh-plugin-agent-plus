@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+const { createInterface } = require('node:readline')
+const { appendFileSync, readFileSync, statSync } = require('node:fs')
+const args = process.argv.slice(2)
+const log = data => appendFileSync(__filename + '.log', JSON.stringify(data) + '\n')
+const send = data => console.log(JSON.stringify(data))
+const arg = name => args[args.indexOf(name) + 1]
+if (args[0] === 'models') {
+  console.log('Getting models...')
+  console.log('gemini-low\tGemini (Low)\ngemini-high\tGemini (High)\ngemini-low\tGemini (Low)')
+  process.exit(0)
+}
+const agent = arg('--agent')
+const file = '.agents/agents/' + agent + '.md'
+log({ args, cwd: process.cwd(), role: readFileSync(file, 'utf8'), mode: statSync(file).mode & 0o777 })
+const conversation_id = args.includes('--conversation') && !process.env.AGY_TEST_MISMATCH
+  ? arg('--conversation') : require('node:crypto').randomUUID()
+send({ event: 'init', conversation_id, init: { agent: process.env.AGY_TEST_WRONG_AGENT ? 'unexpected' : agent, model: arg('--model'), permission_mode: 'request-review' } })
+createInterface({ input: process.stdin }).on('line', line => {
+  const { message } = JSON.parse(line)
+  log(message)
+  const prompt = JSON.parse(message.content.slice(message.content.lastIndexOf('\n') + 1))
+  const result = { conversation_id, status: 'SUCCESS' }
+  if (prompt.user === 'wait') return
+  if (prompt.user === 'fail') Object.assign(result, { status: 'ERROR', error: 'quota secret-sentinel' })
+  else if (prompt.user === 'tool') result.structured_output = { action: 'dsh_call', name: 'lookup', args: '{}', text: '' }
+  else if (prompt.user !== 'invalid') result.structured_output = {
+    action: 'answer', name: '', args: '', text: prompt.success === false ? 'DENIED' : prompt.output || 'OK',
+  }
+  result.response = JSON.stringify(result.structured_output)
+  delete result.structured_output
+  if (prompt.user?.startsWith('raw:')) result.response = prompt.user.slice(4)
+  send({ event: 'step_update', step_update: { conversation_id, text_delta: 'partial json' } })
+  send({ event: 'result', result })
+})

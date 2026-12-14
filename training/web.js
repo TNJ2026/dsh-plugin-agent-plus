@@ -18,7 +18,7 @@ export function installTrainingExport(ctx, enabled = () => true) {
       return fromAnchor(pkg?.manifestPath ?? scope.profileContext.installAnchor)(name)
     }
     // The training schema describes the current physical Session generation.
-    const exporter = () => Promise.all([loadReplay(load), load('@deepseek-ai/dsh-session-log-export')])
+    const exporter = () => Promise.all([loadReplay(load, scope.get('sessionData')), load('@deepseek-ai/dsh-session-log-export')])
     scope.connection.fetch.register({
       path: '/api/dsh-personal-context/training',
       methods: ['GET'],
