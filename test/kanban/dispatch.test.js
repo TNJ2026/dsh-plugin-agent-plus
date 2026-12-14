@@ -1094,7 +1094,7 @@ test('a failed inspection is reconciled when a later scan confirms no session wa
   assert.deepEqual(h.registry.archivedSessionIds, [])
 })
 
-test('a transient failure reconciled as never created returns the task to ready', async t => {
+for (const dependency of [false, true]) test('reconciled transient failure respects dependencies: ' + dependency, async t => {
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   const h = await setup(t)
@@ -1114,11 +1114,221 @@ test('a transient failure reconciled as never created returns the task to ready'
   await h.auto(true)
   await until(() => h.task(id).pendingVerificationRunId)
   assert.equal(h.task(id).status, 'blocked')
+  if (dependency) {
+    const parentId = await h.create('required', null)
+    const result = await h.write('link', { parentId, childId: id, revision: h.task(id).revision })
+    assert.equal(result.task.waiting[0].reason, 'unfinished')
+  }
   unavailable = false
   now += 31000
   await h.scan()
   await until(() => !h.task(id).pendingVerificationRunId)
-  assert.equal(h.task(id).status, 'ready')
-  assert.ok(h.task(id).retryAt > now)
+  assert.equal(h.task(id).status, dependency ? 'todo' : 'ready')
+  if (dependency) assert.equal(h.task(id).retryAt, undefined)
+  else assert.ok(h.task(id).retryAt > now)
   assert.equal((await h.detail(id)).runs[0].status, 'failed')
+})
+
+test('repeated archive errors never report success and cleanup resumes after reload', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const archive = h.registry.archiveSession
+  let calls = 0
+  h.registry.archiveSession = async () => { calls++; throw new Error('offline') }
+  const id = await h.create('archive outage')
+  await h.auto(true)
+  const agent = await h.running(id)
+  const runId = h.current(id).id
+  const run = () => h.storage.data.get('runs').get(runId)
+  await h.write('stop', { id, runId })
+  await until(() => run().endedAt)
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    await h.scan()
+    await until(() => run().reconcileAttempts === attempt)
+    assert.ok(!run().archived)
+    assert.equal(run().reconcileAfter, now + Math.min(30000 * 2 ** attempt, 3600000))
+    await h.scan()
+    assert.equal(calls, attempt + 1)
+    now = run().reconcileAfter
+  }
+  assert.equal(agent.status, 'running')
+  await h.unmount()
+  h.registry.archiveSession = archive
+  const reopened = await mount(t, { ...h, dir: h.profile })
+  await reopened.scan()
+  await until(() => run().archived)
+  assert.equal(agent.status, 'idle')
+  assert.deepEqual(h.registry.archivedSessionIds, [agent.session.id])
+  assert.equal(run().reconcileAfter, undefined)
+  assert.equal(h.deliveries.length, 1)
+})
+
+test('hung cleanup backs off once per timeout and manual retry only archives the selected run', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t, { kanbanStopTimeoutSeconds: 0.08 })
+  const archive = h.registry.archiveSession
+  const gate = Promise.withResolvers()
+  let calls = 0
+  h.registry.archiveSession = async () => { calls++; await gate.promise }
+  const id = await h.create('hung stop')
+  const other = await h.create('unrelated', null)
+  await h.auto(true)
+  const agent = await h.running(id)
+  const runId = h.current(id).id
+  const run = () => h.storage.data.get('runs').get(runId)
+  await h.write('stop', { id, runId })
+  await until(() => run().endedAt)
+  await h.scan()
+  await until(() => run().reconcileAttempts === 1)
+  assert.equal(run().reconcileAfter, now + 60000)
+  await h.scan()
+  assert.equal(calls, 2)
+  now += 60000
+  await h.scan()
+  await until(() => run().reconcileAttempts === 2)
+  assert.equal(run().reconcileAfter, now + 120000)
+  gate.resolve()
+  await delay(10)
+  assert.ok(!run().archived)
+  assert.equal(run().reconcileAttempts, 2)
+  assert.ok((await h.write('retryCleanup', { id: other, runId })).error)
+  h.registry.archiveSession = archive
+  assert.equal((await h.write('retryCleanup', { id, runId })).runId, runId)
+  await until(() => run().archived)
+  assert.deepEqual(h.registry.archivedSessionIds, [agent.session.id])
+  assert.equal(h.task(id).pendingVerificationRunId, runId)
+  assert.equal(h.deliveries.length, 1)
+  assert.ok((await h.write('retryCleanup', { id, runId })).error)
+})
+
+test('a failed backoff write is attempted once and releases the cleanup monitor', async t => {
+  const h = await setup(t)
+  const id = await h.create('cleanup write fault')
+  await h.auto(true)
+  await h.running(id)
+  const runId = h.current(id).id
+  const run = () => h.storage.data.get('runs').get(runId)
+  h.registry.archiveSession = async () => { throw new Error('offline') }
+  await h.write('stop', { id, runId })
+  await until(() => run().endedAt)
+  let writes = 0
+  h.storage.fail = (op, name) => {
+    if (op !== 'put' || name !== 'operations') return false
+    writes++
+    return true
+  }
+  await h.scan()
+  await until(() => writes > 0)
+  await delay(20)
+  assert.equal(writes, 1)
+  assert.equal(run().reconcileAttempts, undefined)
+  h.storage.fail = undefined
+  await h.scan()
+  await until(() => run().reconcileAttempts === 1)
+  assert.ok(!run().archived)
+})
+
+test('a visible reservation backs off even if the session query returns NOT_FOUND', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const ws = { id: 'local', path: '/local', sessionIds: [] }
+  h.registry.get = () => ws
+  h.registry.list = () => [ws]
+  h.services.sessionController.create = async ({ sessionId }) => {
+    ws.sessionIds.push(sessionId)
+    return { sessionId }
+  }
+  h.services.sessionController.resolveAgent = async () => { throw new Error('not ready') }
+  let reads = 0
+  h.services.sessionQuery = { async inspectSession() {
+    reads++
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  const id = await h.create('visible', 'default:local')
+  await h.auto(true)
+  await until(() => h.task(id).status === 'blocked')
+  const run = () => [...h.storage.data.get('runs').values()][0]
+  now += 31000
+  for (let n = 1; n <= 7; n++) {
+    await h.scan()
+    await until(() => run().reconcileAttempts === n)
+    const count = reads
+    await h.scan()
+    assert.equal(reads, count)
+    assert.ok(!run().archived && !run().reconcileRetired)
+    now = run().reconcileAfter
+  }
+  h.openSession(ws.sessionIds[0], { cwd: ws.path })
+  await h.scan()
+  await until(() => run().archived)
+  assert.deepEqual(h.registry.archivedSessionIds, ws.sessionIds)
+})
+
+test('legacy exhausted reservations retire separately, release verification and still catch late sessions', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const sid = 'legacy-missing'
+  h.agents.openAuxiliary = async (agentId, operationId) => {
+    h.agents.owners.set(sid, { agentId, operationId, ready: false })
+    h.agents.sessionFor = () => sid
+    throw Object.assign(new Error('host busy'), { retryable: true })
+  }
+  h.services.sessionQuery = { async inspectSession() { throw new Error('offline') } }
+  const id = await h.create('legacy')
+  await h.auto(true)
+  const runId = await until(() => h.task(id).pendingVerificationRunId)
+  const run = () => h.storage.data.get('runs').get(runId)
+  await h.auto(false)
+  await h.unmount()
+  Object.assign(run(), { archived: true, reconcileAttempts: 6, reconcileAfter: now })
+  h.services.sessionQuery.inspectSession = async () => {
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  }
+  let discards = 0
+  h.agents.discardReservation = async () => { discards++; return false }
+  now += 31000
+  const host = await mount(t, { ...h, dir: h.profile })
+  for (let n = 1; n <= 6; n++) {
+    await host.scan()
+    await until(() => n === 6 ? run().reconcileRetired : run().reservationMisses === n)
+    if (n < 6) {
+      assert.equal(h.task(id).pendingVerificationRunId, runId)
+      now = run().reconcileAfter
+    }
+  }
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  assert.equal(h.task(id).status, 'ready')
+  assert.ok(!run().archived && !run().reservationReleased)
+  await host.scan()
+  assert.equal(discards, 6)
+  const detail = (await host.request({ action: 'detail', id })).body
+  assert.equal(detail.comments.filter(c => c.body.includes('已停止尝试释放预留')).length, 1)
+  h.openSession(sid)
+  await host.scan()
+  await until(() => run().archived)
+  assert.deepEqual(h.registry.archivedSessionIds, [sid])
+  assert.ok(!run().reconcileRetired)
+})
+
+test('legacy review copies ignore edits before the matching run even without its submission event', async t => {
+  const h = await setup(t)
+  const { task: { id } } = await h.write('create', { title: 'draft', assigneeId: agentA, reviewerId: agentB })
+  await h.write('update', { id, revision: 1, title: 'final', body: 'edited before claim' })
+  await h.auto(true)
+  const a = await h.running(id)
+  const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'candidate' })
+  const reviewSourceId = task.reviewTaskId
+  const review = h.task(reviewSourceId)
+  delete review.reviewContext
+  const events = h.storage.data.get('events')
+  for (const [key, event] of events) if (event.taskId === id && event.candidate) events.delete(key)
+  await h.write('transition', { id: reviewSourceId, revision: review.revision, to: 'ready' })
+  await h.write('transition', { id: reviewSourceId, revision: h.task(reviewSourceId).revision, to: 'done', summary: 'ok' })
+  await h.write('transition', { id: reviewSourceId, revision: h.task(reviewSourceId).revision, to: 'archived' })
+  const { task: copy } = await h.write('create', { title: 'copy', reviewSourceId })
+  assert.deepEqual(copy.reviewContext, { title: 'final', body: 'edited before claim', summary: 'candidate' })
 })

@@ -190,11 +190,13 @@ test('settings reveal the board, and the board creates, completes and comments t
   const stored = host.storage.data.get('tasks').get(task.id)
   const runId = crypto.randomUUID()
   Object.assign(stored, { status: 'blocked', pendingVerificationRunId: runId })
-  host.storage.data.get('runs').set(runId, { id: runId, taskId: task.id, status: 'unknown', stop: { kind: 'user' } })
+  host.storage.data.get('runs').set(runId, { id: runId, taskId: task.id, status: 'unknown', stop: { kind: 'user' }, endedAt: Date.now(), reconcileAfter: Date.now() + 60000 })
   let confirmation
   window.confirm = message => { confirmation = message; return false }
   await React.act(async () => button('刷新').click())
   await settle()
+  assert.ok(button('立即重试清理'))
+  assert.match(window.document.querySelector('.kb-detail').textContent, /会话清理未完成/)
   await React.act(async () => button('确认已核对').click())
   assert.match(confirmation, /仍会阻塞/)
   assert.doesNotMatch(confirmation, /自动派发/)
