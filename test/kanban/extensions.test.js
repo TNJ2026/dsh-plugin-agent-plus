@@ -105,14 +105,15 @@ test('recovered DSH worktrees must match the run and active working directory', 
   await assert.rejects(prepare(), /未进入/)
 })
 
-test('stale comments return the current revision and old comments are reachable without gaps', async t => {
+test('concurrent comments append without revision conflicts and old comments are reachable without gaps', async t => {
   const h = await manual(t)
   const { task: { id } } = await h.write('create', { title: 'long thread' })
   const write = body => h.request({ action: 'comment', operationId: randomUUID(), id, revision: 1, body })
-  const results = await Promise.all([write('one'), write('conflict')])
-  assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
-  assert.equal(results.find(r => r.status === 409).body.current.revision, 2)
-  for (let revision = 2; revision <= 63; revision++) {
+  const results = await Promise.all([write('one'), write('two')])
+  assert.deepEqual(results.map(r => r.status), [200, 200])
+  assert.deepEqual(results.map(r => r.body.revision).sort(), [2, 3])
+  assert.equal((await h.write('comment', { id, body: 'three' })).revision, 4)
+  for (let revision = 4; revision <= 63; revision++) {
     await h.write('comment', { id, revision, body: String(revision) })
   }
   const agent = session('session-a')
@@ -124,6 +125,7 @@ test('stale comments return the current revision and old comments are reachable 
     comments.unshift(...page.comments)
     before = page.nextBefore
   } while (before)
+  assert.equal(comments.length, 63)
   assert.deepEqual(comments, (await h.request({ action: 'detail', id })).body.comments)
   assert.match((await h.call('kanban_show', agent, { id, before: randomUUID() })).error, /游标/)
 })

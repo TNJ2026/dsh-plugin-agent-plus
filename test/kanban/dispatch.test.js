@@ -613,13 +613,13 @@ test('stop waits for an in-flight auxiliary session and archives it before settl
 
 test('default agent uses the selected workspace and grants tools only to its active run across reload', async t => {
   const h = await setup(t)
-  const ws = { id: 'project', path: '/test', title: 'Test', sessionIds: [] }
+  const ws = { id: 'project', path: '/test', title: 'Test' }
   h.registry.list = () => [ws]
   h.registry.get = id => id === ws.id ? ws : undefined
   const created = []
   h.services.sessionController.create = async request => {
     created.push(request)
-    ws.sessionIds.push(request.sessionId)
+    ws.sessionIds = [request.sessionId]
     return h.openSession(request.sessionId, { cwd: ws.path })
   }
   h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
@@ -645,3 +645,61 @@ test('default agent uses the selected workspace and grants tools only to its act
   assert.equal(h.deliveries.length, 1)
   assert.equal(created.length, 1)
 })
+
+test('running tasks require an explicit user stop and still accept results from the active agent', async t => {
+  const h = await setup(t)
+  const id = await h.create('running')
+  await h.auto(true)
+  const a = await h.running(id)
+  const revision = h.task(id).revision
+  for (const change of [{ to: 'done', summary: 'premature' }, { to: 'blocked', reason: 'wait' }]) {
+    const response = await h.request({ action: 'transition', operationId: randomUUID(), id, revision, ...change })
+    assert.equal(response.status, 409)
+    assert.match(response.body.error, /停止执行/)
+    assert.equal(h.task(id).revision, revision)
+  }
+  assert.equal((await h.call('kanban_complete', a.session, { id, summary: 'finished' })).task.status, 'done')
+  a.end()
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).summary, 'finished')
+})
+
+test('an empty workspace without sessionIds can fail preparation without requiring verification', async t => {
+  const h = await setup(t)
+  const ws = { id: 'empty', path: '/empty' }
+  h.registry.get = () => ws
+  h.services.sessionController.create = async () => { throw new Error('workspace unavailable') }
+  h.services.sessionController.resolveAgent = async () => assert.fail('no session created')
+  const id = await h.create('cannot open', 'default:empty')
+  await h.auto(true)
+  await until(() => h.task(id).status === 'blocked')
+  const { task, runs } = await h.detail(id)
+  assert.equal(task.currentRunId, null)
+  assert.equal(task.pendingVerificationRunId, null)
+  assert.equal(task.failures, 0)
+  assert.equal(runs[0].stop.kind, 'workspace')
+  assert.match(runs[0].endReason, /workspace unavailable/)
+  assert.equal(h.deliveries.length, 0)
+})
+
+for (const to of ['done', 'ready', 'blocked']) {
+  test('leaving review for ' + to + ' archives only the pending review for this candidate', async t => {
+    const h = await setup(t)
+    const { task: { id } } = await h.write('create', { title: 'proposal', assigneeId: agentA, reviewerId: agentB })
+    await h.auto(true)
+    const a = await h.running(id)
+    await h.auto(false)
+    const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'candidate' })
+    const reviewId = task.reviewTaskId
+    a.end()
+    await until(() => !h.task(id).currentRunId)
+    if (to === 'ready') await h.write('transition', { id: reviewId, revision: 1, to: 'ready' })
+    const result = await h.write('transition', { id, revision: h.task(id).revision, runId: task.candidate.runId, to, reason: 'feedback' })
+    assert.equal(result.task.status, to)
+    assert.equal(result.task.reviewTaskId, undefined)
+    const review = await h.detail(reviewId)
+    assert.equal(review.task.status, 'archived')
+    assert.equal(review.events.at(-1).to, 'archived')
+    assert.equal(review.runs.length, 0)
+  })
+}

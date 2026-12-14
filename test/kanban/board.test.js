@@ -26,7 +26,9 @@ test('the board stays hidden until enabled and keeps its data when disabled', as
   assert.deepEqual(await host.call('kanban_list', session('session-a'), {}), { unavailable: true })
   await host.toggle(true)
   await create(host, { title: 'kept' })
+  const { board } = (await host.request({ action: 'createBoard', operationId: op(), name: 'other' })).body
   await host.toggle(false)
+  assert.deepEqual(await host.request({ action: 'snapshot', boardId: board.id }), await host.request())
   await host.toggle(true)
   assert.deepEqual((await host.request()).body.tasks.map(row => row.title), ['kept'])
 })
@@ -169,6 +171,7 @@ test('recovery halts instead of overwriting a record changed after the crash', a
 
   const reopened = await mount(t, { storage, dir: host.profile })
   assert.match((await reopened.request()).body.halted, /人工|核对/)
+  assert.deepEqual(await reopened.request({ action: 'snapshot', boardId: op() }), await reopened.request())
   assert.equal(storage.data.get('tasks').get(task.id).title, 'edited elsewhere')
   assert.equal(reopened.warnings.length, 1)
 })
