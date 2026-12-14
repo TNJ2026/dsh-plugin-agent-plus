@@ -121,7 +121,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 13)
+  assert.equal(switches.length, 14)
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
   assert.match(mount.textContent, /每 9 轮.*每天最多 11 次/)
   assert.equal(switchFor('工具按需加载').disabled, true)
@@ -192,7 +192,8 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.equal(view, null)
 })
 
-test('agent manager filters the catalog and keeps edits across detail sections', async t => {
+// DSH 0.2.3-alpha.4 moved the model catalog from remote.session to remote.models.
+for (const legacy of [false, true]) test('agent manager filters the catalog and keeps edits across detail sections' + (legacy ? ' (legacy catalog)' : ''), async t => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
@@ -217,13 +218,16 @@ test('agent manager filters the catalog and keeps edits across detail sections',
       uiWorkspace: { openSession: () => assert.fail("unexpected session switch") },
       layout: { selectPanel: id => { selectedPanel = id } },
       inputTriggers: { registerSource: source => { provider = source; return () => { provider = null } } },
-      remote: { models: { catalog: async () => ({ ok: true, value: {
+      get(name) {
+        return name === 'remote.models' ? !legacy && this.remote.models : name === 'remote.session' ? legacy && this.remote.session : undefined
+      },
+      remote: (catalog => legacy ? { session: { modelCatalog: catalog } } : { models: { catalog } })(async () => ({ ok: true, value: {
         default: { provider: 'a', model: 'standard' }, failures: [{ name: 'Offline' }],
         groups: ['a', 'b'].map(id => ({ id, name: 'Provider ' + id, models: [
           { id: 'standard', name: 'Basic' },
           { id: 'pro', name: 'Plus', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
         ] })),
-      } }) } },
+      } })),
       sessions: { list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} } },
       slots: { inject: (_, setup) => setup(), register: (slot, component) => {
         slots.set(slot.name, component)

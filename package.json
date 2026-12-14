@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-agent-plus",
-  "version": "0.35.0",
-  "description": "Agent Plus for DeepSeek Harness provides personal context, long-term memory, skill learning, tool search, managed agents, delegation, scheduling, and training data export.",
+  "version": "0.36.0",
+  "description": "Agent Plus for DeepSeek Harness provides personal context, long-term memory, skill learning, tool search, managed agents, delegation, kanban, scheduling, and training data export.",
   "type": "module",
   "main": "./lib/index.js",
   "scripts": {

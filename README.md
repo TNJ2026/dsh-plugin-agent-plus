@@ -4,7 +4,7 @@
 
 Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and persistent agents to DeepSeek Harness (DSH). You can keep project knowledge separate from personal preferences and delegate work between agents.
 
-[Installation](#installation) · [Quick start](#quick-start) · [Settings](#settings) · [Memory](#long-term-memory) · [Agents](#managed-agents) · [Skills](#skills) · [Automation](#scheduled-tasks)
+[Installation](#installation) · [Quick start](#quick-start) · [Settings](#settings) · [Memory](#long-term-memory) · [Agents](#managed-agents) · [Kanban](#kanban) · [Skills](#skills) · [Automation](#scheduled-tasks)
 
 ## Installation
 
@@ -13,7 +13,7 @@ Use a packaged release or follow the [build instructions](automation/README.md) 
 For the Web profile, install the local package with the DSH CLI.
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.35.0.tgz
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.36.0.tgz
 ```
 
 For Desktop, install the same package through the plugin manager or use the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation.
@@ -50,7 +50,7 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 | New Personal Assistant sessions | Memory, Soul, User | Changes apply when a chat takes its first snapshot. Existing snapshots and managed agent settings stay intact. |
 | Memory and review | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
 | Skills and tools | Manual learning with `/learn`, background skill suggestions, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
-| Collaboration and messaging | Agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
+| Collaboration and messaging | Kanban, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
 | Data export | Web training data export | The offline CLI remains available. |
 
 Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
@@ -239,6 +239,18 @@ The model can list available targets with `agent_delegation_targets`, submit a t
 A final reply attributable to the task goes back to the originating conversation. Only the status returns if the queued task was edited, other input was mixed in, or execution failed. For uncertain delivery or acknowledgment, the plugin checks again after intervals of 1, 2, 4, 8, 16, and 32 seconds.
 
 An agent may delegate subtasks to a third agent. The same task cannot return to an earlier agent in the chain. Receipts cannot trigger new delegations. Turns that receive tasks or results cannot submit memory proposals and are excluded from memory and skill review. Delegated messages are excluded from user quotations.
+
+## Kanban
+
+Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history. This version does not dispatch tasks automatically.
+
+Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and auxiliary conversations. Agents can complete or block only their own tasks. Ordinary chats and subagents do not have these tools.
+
+Kanban defaults to off in new profiles. Disable the standalone `dsh-plugin-kanban` before upgrading to avoid duplicate tools and concurrent writes. The built-in board reuses the profile's `dsh_plugin_kanban` storage domain and honors the standalone switch until you save a Kanban preference in Agent Plus. Turning off Kanban keeps the data.
+
+### Companion plugins
+
+Agent Plus provides the `agentPlusAgents` Cordis service for other plugins. `list()` and `get(id)` return each agent's ID, name, enabled state, workspace and primary conversation. `ownerOf(sessionId)` returns the agent bound to a primary or auxiliary conversation, and returns nothing for ordinary chats and native subagents. `openAuxiliary(agentId, operationId)` creates an auxiliary conversation, or returns the one already created for the same operation ID. The service never exposes memory, drafts or prompts.
 
 ## Skills
 

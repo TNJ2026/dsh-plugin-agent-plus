@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { memoryStorage } from './kanban/harness.js'
 import { featureSettings, scheduleImEnabled } from '../lib/feature-settings.js'
 import { apply } from '../lib/index.js'
 import { missingManagedInput } from '../lib/managed-agents.js'
@@ -54,6 +55,10 @@ async function mount(t, sessions = [], services = {}) {
       if (typeof result === 'function') cleanup.push(result)
       else for await (const dispose of result) cleanup.push(dispose)
     },
+    provide: (name, value) => {
+      services[name] = value
+      return () => delete services[name]
+    },
     connection: { fetch: { register: route => routes.set(route.path, route.fetch) } },
     tools: { register: tool => {
       tools.set(tool.name, tool)
@@ -71,6 +76,7 @@ async function mount(t, sessions = [], services = {}) {
       return inspect(current)
     } },
     storageDomain: { async open({ name, tables }) {
+      if (name === 'dsh_plugin_kanban') return memoryStorage().open({ tables })
       const records = new Map()
       if (tables.catalog && services.catalogs?.[name]) {
         records.set('available', tables.catalog.valueSchema.parse(services.catalogs[name]))
@@ -89,9 +95,9 @@ async function mount(t, sessions = [], services = {}) {
   const config = Object.fromEntries(Object.entries({ memory: '初始记忆', soul: 'Soul 文本', user: 'User 文本' })
     .map(([field, value]) => [field, { get: () => value }]))
   await apply(ctx, config)
-  async function runTool(current, name, args) {
+  async function runTool(current, name, args, callId) {
     return JSON.parse(await tools.get(name).execute(args,
-      { agent: { session: current }, signal: new AbortController().signal }))
+      { agent: { session: current }, callId, signal: new AbortController().signal }))
   }
   return {
     dir,
@@ -406,6 +412,39 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const auxiliary = await request(auxRequest)
   assert.deepEqual(await request(auxRequest), auxiliary)
   assert.equal((await host.runTool(agents.get(auxiliary.sessionId).session, 'memory_search', query)).results.length, 1)
+  await t.test('the integrated board uses the same primary and auxiliary bindings as Agent Plus', async () => {
+    const set = enabled => host.request('settings', { key: 'kanban', enabled })
+    const call = (id, name, input) => host.runTool({
+      ...agents.get(id).session, snapshotEvents: () => [{ type: 'step/start', data: { turn: 1, step: 1 } }],
+    }, name, input, randomUUID())
+    await set(true)
+    const { task } = await call(a.sessionId, 'kanban_create', { title: 'Review', assignee: left.id })
+    const ready = await host.request('kanban', { action: 'transition', id: task.id, revision: task.revision,
+      to: 'ready', operationId: randomUUID() })
+    assert.equal(ready.status, 200)
+    const input = { id: task.id, summary: 'Reviewed' }
+    assert.match((await call(b.sessionId, 'kanban_complete', input)).error, /自己/)
+    assert.equal((await call(auxiliary.sessionId, 'kanban_complete', input)).task.status, 'done')
+    await set(false)
+    assert.match((await call(a.sessionId, 'kanban_list', {})).error, /unavailable/)
+  })
+  await t.test('the companion service resolves owners and reuses auxiliary sessions per operation', async () => {
+    const service = services.agentPlusAgents
+    assert.ok([left.id, right.id].every(id => service.list().some(row => row.id === id)))
+    assert.equal(service.get(left.id).primarySessionId, a.sessionId)
+    assert.deepEqual(service.ownerOf(a.sessionId), { agentId: left.id, sessionId: a.sessionId, auxiliary: false, operationId: undefined, ready: true })
+    assert.deepEqual(service.ownerOf(auxiliary.sessionId), { agentId: left.id, sessionId: auxiliary.sessionId,
+      auxiliary: true, operationId: auxRequest.requestId, ready: true })
+    assert.equal(service.ownerOf('ordinary'), undefined)
+    assert.deepEqual(await service.openAuxiliary(left.id, auxRequest.requestId), auxiliary)
+    const operationId = randomUUID()
+    const created = await service.openAuxiliary(right.id, operationId)
+    assert.notEqual(created.sessionId, b.sessionId)
+    assert.deepEqual(await service.openAuxiliary(right.id, operationId), created)
+    assert.equal(service.ownerOf(created.sessionId).agentId, right.id)
+    assert.equal(service.ownerOf(created.sessionId).operationId, operationId)
+    await assert.rejects(service.openAuxiliary(randomUUID(), randomUUID()), { status: 404 })
+  })
   await t.test('only a blank owned conversation can restore the configured preset', async () => {
     const session = agents.get(auxiliary.sessionId).session
     const original = session.preset
@@ -663,11 +702,16 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 13)
+  assert.equal(Object.keys(initial.values).length, 14)
   assert.equal(host.hasRoute('agents'), true)
   assert.equal(host.hasRoute('agent-im'), false)
   assert.equal(Object.hasOwn(initial.values, 'agentIm'), false)
   assert.equal(initial.values.scheduleIm, true)
+  assert.equal(initial.values.kanban, false)
+  assert.deepEqual(await (await host.request('kanban')).json(), { enabled: false })
+  await toggle('kanban', true)
+  assert.equal((await (await host.request('kanban')).json()).enabled, true)
+  await toggle('kanban', false)
   assert.equal((await host.request('settings', { key: 'agentIm', enabled: true })).status, 400)
   assert.equal(initial.values.reviewEnabled, true)
   assert.equal(initial.values.skillReviewEnabled, false)
