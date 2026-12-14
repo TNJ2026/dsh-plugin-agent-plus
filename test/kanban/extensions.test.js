@@ -22,7 +22,7 @@ test('legacy tasks, links and comments are visible only on the default board', a
   const h = await manual(t)
   const { task: parent } = await h.write('create', { title: 'one' })
   const { task } = await h.write('create', { title: 'two', parents: [parent.id] })
-  await h.write('comment', { id: task.id, revision: 1, body: 'old' })
+  await h.write('comment', { id: task.id, body: 'old' })
   const { board } = await h.write('createBoard', { name: 'new' })
   await h.unmount()
   for (const table of ['tasks', 'events', 'links', 'comments']) {
@@ -108,13 +108,14 @@ test('recovered DSH worktrees must match the run and active working directory', 
 test('concurrent comments append without revision conflicts and old comments are reachable without gaps', async t => {
   const h = await manual(t)
   const { task: { id } } = await h.write('create', { title: 'long thread' })
-  const write = body => h.request({ action: 'comment', operationId: randomUUID(), id, revision: 1, body })
+  const write = body => h.request({ action: 'comment', operationId: randomUUID(), id, body })
+  assert.equal((await h.request({ action: 'comment', operationId: randomUUID(), id, revision: 1, body: 'obsolete' })).status, 400)
   const results = await Promise.all([write('one'), write('two')])
   assert.deepEqual(results.map(r => r.status), [200, 200])
   assert.deepEqual(results.map(r => r.body.revision).sort(), [2, 3])
   assert.equal((await h.write('comment', { id, body: 'three' })).revision, 4)
   for (let revision = 4; revision <= 63; revision++) {
-    await h.write('comment', { id, revision, body: String(revision) })
+    await h.write('comment', { id, body: String(revision) })
   }
   const agent = session('session-a')
   const comments = []

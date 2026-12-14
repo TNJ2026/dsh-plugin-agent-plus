@@ -132,11 +132,21 @@ test('user stop archives only the run session and does not count a failure', asy
   const id = await h.create('stop')
   await h.auto(true)
   const a = await h.running(id)
-  await h.write('stop', { id, revision: h.task(id).revision, runId: h.current(id).id })
+  const { revision, currentRunId: runId } = h.task(id)
+  await h.call('kanban_comment', a.session, { id, body: 'progress' })
+  assert.ok(h.task(id).revision > revision)
+  assert.ok((await h.write('stop', { id, runId: randomUUID() })).error)
+  assert.ok((await h.write('stop', { id, revision, runId })).task)
   await until(() => !h.task(id).currentRunId)
   assert.deepEqual(h.registry.archivedSessionIds, [a.session.id])
   assert.equal(h.task(id).failures, 0)
   assert.equal((await h.detail(id)).runs[0].status, 'interrupted')
+  assert.equal(h.task(id).status, 'blocked')
+  await h.scan()
+  const done = await h.write('transition', { id, revision: h.task(id).revision, to: 'done', summary: 'manual' })
+  assert.equal(done.task.status, 'done')
+  await h.scan()
+  assert.equal(h.deliveries.length, 1)
 })
 
 test('restart follows the delivered message without another prompt and refuses edited content', async t => {
@@ -156,6 +166,8 @@ test('restart follows the delivered message without another prompt and refuses e
   assert.equal(h.task(id).status, 'blocked')
   await reopened.toggle(false, 'kanbanAutoDispatch')
   const verify = revision => reopened.request({ action: 'verify', operationId: randomUUID(), id, runId, revision })
+  assert.equal((await reopened.request({ action: 'transition', operationId: randomUUID(), id,
+    revision: h.task(id).revision, to: 'done', summary: 'unverified' })).status, 409)
   assert.equal((await verify(1)).status, 409)
   assert.equal((await verify(h.task(id).revision)).body.task.status, 'ready')
 })
@@ -451,8 +463,15 @@ test('a late review cannot append comments to a new submission', async t => {
   await until(() => !h.task(id).currentRunId)
   await h.scan()
   const b = await h.running(reviewTaskId)
+  const child = await h.create('waiting for reviewer', null, [reviewTaskId])
   await h.write('transition', { id, runId: currentRunId, revision: h.task(id).revision, to: 'ready', reason: 'redo' })
   await h.scan()
+  await until(() => !h.task(reviewTaskId).currentRunId)
+  assert.equal(h.task(reviewTaskId).status, 'archived')
+  assert.match(h.task(reviewTaskId).summary, /退回/)
+  assert.ok(h.registry.archivedSessionIds.includes(b.session.id))
+  assert.equal(b.status, 'idle')
+  assert.deepEqual((await h.detail(child)).task.waiting, [])
   const next = await h.running(id)
   await h.call('kanban_request_review', next.session, { id, summary: 'new' })
   const before = h.task(id)
@@ -693,13 +712,86 @@ for (const to of ['done', 'ready', 'blocked']) {
     const reviewId = task.reviewTaskId
     a.end()
     await until(() => !h.task(id).currentRunId)
+    const child = await h.create('depends on review', null, [reviewId])
     if (to === 'ready') await h.write('transition', { id: reviewId, revision: 1, to: 'ready' })
+    if (to === 'blocked') await h.write('transition', { id: reviewId, revision: 1, to: 'blocked', reason: 'missing' })
     const result = await h.write('transition', { id, revision: h.task(id).revision, runId: task.candidate.runId, to, reason: 'feedback' })
     assert.equal(result.task.status, to)
     assert.equal(result.task.reviewTaskId, undefined)
     const review = await h.detail(reviewId)
     assert.equal(review.task.status, 'archived')
+    assert.match(review.task.summary, /审阅已取消/)
+    assert.deepEqual((await h.detail(child)).task.waiting, [])
     assert.equal(review.events.at(-1).to, 'archived')
     assert.equal(review.runs.length, 0)
+    if (to === 'done') {
+      delete h.task(reviewId).summary
+      assert.deepEqual((await h.detail(child)).task.waiting, [])
+      assert.match((await h.detail(reviewId)).task.summary, /审阅已取消/)
+    }
   })
 }
+
+test('stop while opening fails without a session needs no verification', async t => {
+  const h = await setup(t)
+  const gate = Promise.withResolvers()
+  let runId
+  h.agents.openAuxiliary = async (_, operationId) => {
+    runId = operationId
+    return gate.promise
+  }
+  const id = await h.create('stop before create')
+  await h.auto(true)
+  await until(() => runId)
+  assert.ok((await h.write('stop', { id, runId })).task)
+  await delay(30)
+  gate.reject(new Error('busy'))
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  assert.equal(h.task(id).failures, 0)
+  assert.equal(h.task(id).status, 'blocked')
+  assert.equal(h.deliveries.length, 0)
+})
+
+test('a reserved managed session that was never created can retry a transient failure', async t => {
+  const h = await setup(t)
+  const open = h.agents.openAuxiliary
+  let attempts = 0
+  h.agents.openAuxiliary = async (agentId, operationId) => {
+    if (++attempts > 1) return open(agentId, operationId)
+    h.agents.sessionFor = (_, op) => op === operationId ? 'reserved' : undefined
+    h.agents.owners.set('reserved', { agentId, operationId, ready: false })
+    throw Object.assign(new Error('try later'), { code: 'EBUSY' })
+  }
+  h.services.sessionQuery = { async inspectSession() {
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  const id = await h.create('retry creation')
+  await h.auto(true)
+  await until(() => h.task(id).failures === 1)
+  assert.equal(h.task(id).status, 'ready')
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  assert.deepEqual(h.registry.archivedSessionIds, [])
+  await h.scan()
+  const a = await h.running(id)
+  assert.equal(h.deliveries.length, 1)
+  assert.equal((await h.detail(id)).runs[0].status, 'failed')
+  await h.call('kanban_complete', a.session, { id, summary: 'retry succeeded' })
+  a.end()
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).failures, 0)
+})
+
+test('transient open failures respect the failure limit', async t => {
+  const h = await setup(t)
+  h.agents.openAuxiliary = async () => { throw Object.assign(new Error('overloaded'), { status: 503 }) }
+  const id = await h.create('overloaded')
+  await h.auto(true)
+  await until(() => h.task(id).failures === 1)
+  await h.scan()
+  await until(() => h.task(id).failures === 2)
+  assert.equal(h.task(id).status, 'blocked')
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  await h.scan()
+  assert.equal((await h.detail(id)).runs.length, 2)
+})

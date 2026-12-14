@@ -88,6 +88,8 @@ test('unblocking honors dependencies and clears the failure count', async t => {
   let c = (await host.request({ action: 'transition', operationId: op(), id: child.id, revision: 1, to: 'blocked' })).body
   assert.equal(c.error, '阻塞任务需要写明原因。')
   c = (await host.request({ action: 'transition', operationId: op(), id: child.id, revision: 1, to: 'blocked', reason: 'need data' })).body.task
+  assert.equal((await host.request({ action: 'transition', operationId: op(), id: child.id,
+    revision: c.revision, to: 'done', summary: 'premature' })).status, 409)
   c = (await host.request({ action: 'transition', operationId: op(), id: child.id, revision: c.revision, to: 'ready' })).body.task
   assert.equal(c.status, 'todo')
   const detail = (await host.request({ action: 'detail', id: child.id })).body
@@ -140,9 +142,9 @@ test('an interrupted cross-table write is completed once on reopen', async t => 
   const task = await create(host, { title: 'target' })
   storage.fail = (kind, table) => kind === 'put' && table === 'events'
   const operationId = op()
-  const failed = await host.request({ action: 'comment', operationId, id: task.id, revision: 1, body: 'hello' })
+  const failed = await host.request({ action: 'comment', operationId, id: task.id, body: 'hello' })
   assert.equal(failed.status, 500)
-  assert.match((await host.request({ action: 'comment', operationId: op(), id: task.id, revision: 1, body: 'later' })).body.error, /暂停/)
+  assert.match((await host.request({ action: 'comment', operationId: op(), id: task.id, body: 'later' })).body.error, /暂停/)
   storage.fail = undefined
   await host.unmount()
 
@@ -151,7 +153,7 @@ test('an interrupted cross-table write is completed once on reopen', async t => 
   assert.equal(detail.task.revision, 2)
   assert.deepEqual(detail.comments.map(row => row.body), ['hello'])
   assert.deepEqual(detail.events.map(row => row.revision), [1, 2])
-  assert.equal((await reopened.request({ action: 'comment', operationId, id: task.id, revision: 1, body: 'hello' })).status, 200)
+  assert.equal((await reopened.request({ action: 'comment', operationId, id: task.id, body: 'hello' })).status, 200)
   assert.equal((await reopened.request({ action: 'detail', id: task.id })).body.comments.length, 1)
   await reopened.unmount()
   const again = await mount(t, { storage, dir: host.profile })

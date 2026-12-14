@@ -110,6 +110,10 @@ test('settings reveal the board, and the board creates, completes and comments t
   await settle()
   await React.act(async () => button('推进为就绪').click())
   await settle()
+  await type('[aria-label=原因]', 'manual handling')
+  await React.act(async () => button('阻塞').click())
+  await settle()
+  assert.ok(button('解除阻塞'))
   await type('[aria-label=完成摘要]', 'Report sent')
   const comment = 'textarea[aria-label=评论]'
   pending = { action: 'transition', ...Promise.withResolvers() }
@@ -127,13 +131,13 @@ test('settings reveal the board, and the board creates, completes and comments t
   await settle()
   assert.equal(window.document.querySelector(comment).value, 'Next draft')
   const detail = window.document.querySelector('.kb-detail').textContent
-  assert.match(detail, /完成 · 修订 4/)
+  assert.match(detail, /完成 · 修订 5/)
   assert.match(detail, /Report sent/)
   assert.match(detail, /Thanks/)
   await React.act(async () => button('评论').click())
   await settle()
   assert.equal(window.document.querySelector(comment).value, '')
-  assert.deepEqual([...window.document.querySelectorAll('.kb-detail .kb-list pre')].map(node => node.textContent), ['Thanks', 'Next draft'])
+  assert.deepEqual([...window.document.querySelectorAll('.kb-detail .kb-list pre')].map(node => node.textContent), ['manual handling', 'Thanks', 'Next draft'])
   const [task] = (await host.request()).body.tasks
   assert.equal(task.status, 'done')
   await React.act(async () => button('关闭').click())

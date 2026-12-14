@@ -274,8 +274,8 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const sessions = []
   const agents = new Map()
   const taskRows = []
-  const workspace = { id: 'work', path: directory, sessionIds: [],
-    async attachSession(id) { this.sessionIds.push(id) } }
+  const workspace = { id: 'work', path: directory,
+    async attachSession(id) { (this.sessionIds ??= []).push(id) } }
   const services = {
     workspaceRegistry: { get: id => id === workspace.id ? workspace : undefined, list: () => [workspace] },
     agents: { get: id => agents.get(id) },
@@ -333,7 +333,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
         assert.equal(host.assemble(agent, signal), '')
         earlyRequest = { signal, selection: selected }
       }
-      await workspace.attachSession(sessionId)
+      if (creates > 1) await workspace.attachSession(sessionId)
       return { sessionId, agentPreset }
     },
   }
