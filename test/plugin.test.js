@@ -445,6 +445,36 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     assert.equal(service.ownerOf(created.sessionId).operationId, operationId)
     await assert.rejects(service.openAuxiliary(randomUUID(), randomUUID()), { status: 404 })
   })
+  await t.test('managed preparation errors declare retryability and only missing reservations can be discarded', async () => {
+    const service = services.agentPlusAgents
+    const controller = services.sessionController
+    const attach = workspace.attachSession
+    const create = controller.create
+    try {
+      delete services.sessionController
+      await assert.rejects(service.openAuxiliary(right.id, randomUUID()), { status: 503, retryable: false })
+      services.sessionController = controller
+      controller.create = async ({ sessionId }) => ({ sessionId })
+      const op = randomUUID()
+      await assert.rejects(service.openAuxiliary(right.id, op), { status: 409, retryable: true })
+      const reserved = service.sessionFor(right.id, op)
+      assert.ok(reserved)
+      assert.equal(await service.discardReservation(right.id, randomUUID(), reserved), false)
+      assert.equal(await service.discardReservation(right.id, op, reserved), true)
+      assert.equal(service.sessionFor(right.id, op), undefined)
+      controller.create = create
+      workspace.attachSession = async () => {}
+      const second = randomUUID()
+      await assert.rejects(service.openAuxiliary(right.id, second), { status: 409, retryable: true })
+      assert.equal(await service.discardReservation(right.id, second, service.sessionFor(right.id, second)), false)
+      workspace.attachSession = attach
+      await service.openAuxiliary(right.id, second)
+    } finally {
+      services.sessionController = controller
+      controller.create = create
+      workspace.attachSession = attach
+    }
+  })
   await t.test('only a blank owned conversation can restore the configured preset', async () => {
     const session = agents.get(auxiliary.sessionId).session
     const original = session.preset
