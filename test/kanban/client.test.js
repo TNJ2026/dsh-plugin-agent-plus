@@ -130,7 +130,15 @@ test('settings reveal the board, and the board creates, completes and comments t
   pending = undefined
   await settle()
   assert.equal(window.document.querySelector(comment).value, 'Next draft')
-  const detail = window.document.querySelector('.kb-detail').textContent
+  const panel = window.document.querySelector('.kb-detail')
+  const [header, body] = panel.children
+  assert.equal(header.querySelector('h2').textContent, 'Write report')
+  assert.deepEqual([...header.querySelectorAll('button')].map(button => button.textContent), ['刷新', '归档', '关闭'])
+  assert.ok(![...body.querySelectorAll('button')].some(button => button.textContent === '归档'))
+  assert.ok(body.querySelector(comment))
+  assert.equal(window.getComputedStyle(panel).overflow, 'hidden')
+  assert.equal(window.getComputedStyle(body).overflow, 'auto')
+  const detail = panel.textContent
   assert.match(detail, /完成 · 修订 5/)
   assert.match(detail, /Report sent/)
   assert.match(detail, /Thanks/)
