@@ -778,11 +778,14 @@ test('a reserved managed session that was never created can retry a transient fa
   assert.equal(h.task(id).status, 'ready')
   assert.equal(h.task(id).pendingVerificationRunId, null)
   assert.deepEqual(h.registry.archivedSessionIds, [])
-  assert.equal(h.agents.owners.has('reserved'), false)
+  assert.equal(h.agents.owners.has('reserved'), true)
   assert.equal(h.task(id).retryAt, now + 60000)
   await h.scan()
   assert.equal(attempts, 1)
-  now += 60000
+  now += 31000
+  await h.scan()
+  await until(() => !h.agents.owners.has('reserved'))
+  now += 29000
   await h.scan()
   const a = await h.running(id)
   assert.equal(h.task(id).retryAt, undefined)
@@ -841,7 +844,7 @@ for (const failure of ['error', 'timeout']) {
       return gate.promise
     }
     h.services.sessionQuery = { async inspectSession(id, read, signal) {
-      assert.equal(h.current(taskId).sessionId, sessionId)
+      assert.equal(h.current(taskId).reservationId, sessionId)
       if (failure === 'timeout') await delay(2000, null, { signal })
       throw new Error('inspection unavailable')
     } }
@@ -849,11 +852,12 @@ for (const failure of ['error', 'timeout']) {
     await h.auto(true)
     await until(() => runId)
     await h.write('stop', { id: taskId, runId })
-    await until(() => h.current(taskId)?.sessionId === sessionId)
+    await until(() => h.current(taskId)?.reservationId === sessionId)
     gate.reject(new Error('not ready'))
     await until(() => h.task(taskId).pendingVerificationRunId === runId)
     const [run] = (await h.detail(taskId)).runs
-    assert.equal(run.sessionId, sessionId)
+    assert.equal(run.sessionId, undefined)
+    assert.equal(run.reservationId, sessionId)
     assert.equal(run.status, 'unknown')
     await h.unmount()
     h.openSession(sessionId)
@@ -894,4 +898,179 @@ test('expired reviews explain automatic archival in history and comments', async
   assert.match(task.summary, /已过期/)
   assert.equal(events.at(-1).reason, task.summary)
   assert.equal(comments[0].body, task.summary)
+})
+
+for (const [field, error] of [['title', { status: 503 }], ['body', { statusCode: 429 }], ['title', { message: 'service busy' }]]) {
+  test('unmarked host overload ' + JSON.stringify(error) + ' retries immediately after editing ' + field, async t => {
+    const h = await setup(t)
+    const ws = { id: 'local', path: '/local', sessionIds: [] }
+    h.registry.get = () => ws
+    h.registry.list = () => [ws]
+    let attempts = 0
+    h.services.sessionController.create = async ({ sessionId }) => {
+      if (!attempts++) throw Object.assign(new Error('unavailable'), error)
+      ws.sessionIds.push(sessionId)
+      return h.openSession(sessionId, { cwd: ws.path })
+    }
+    h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+    const id = await h.create('initial', 'default:local')
+    await h.auto(true)
+    await until(() => h.task(id).retryAt)
+    await h.write('comment', { id, body: 'wait' })
+    await h.scan()
+    assert.equal(attempts, 1)
+    await h.write('update', { id, revision: h.task(id).revision, [field]: 'corrected' })
+    assert.equal(h.task(id).retryAt, undefined)
+    await h.scan()
+    await h.running(id)
+    assert.match(h.current(id).prompt, /corrected/)
+    assert.equal(attempts, 2)
+  })
+}
+
+test('archiving a completed review cannot bypass verification', async t => {
+  const h = await setup(t)
+  const { task: { id } } = await h.write('create', { title: 'proposal', assigneeId: agentA, reviewerId: agentB })
+  await h.auto(true)
+  const a = await h.running(id)
+  const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'candidate' })
+  const review = task.reviewTaskId
+  await h.scan()
+  const b = await h.running(review)
+  const child = await h.create('after review', null, [review])
+  await h.call('kanban_complete', b.session, { id: review, summary: 'review result' })
+  const runId = h.current(review).id
+  h.registry.archivedSessionIds.push(b.session.id)
+  b.end('interrupted')
+  await until(() => h.task(review).pendingVerificationRunId)
+  await h.write('transition', { id: review, revision: h.task(review).revision, to: 'archived' })
+  assert.equal(h.task(review).status, 'archived')
+  assert.equal((await h.detail(child)).task.waiting[0].reason, 'verification-pending')
+  await h.write('verify', { id: review, revision: h.task(review).revision, runId })
+  assert.deepEqual((await h.detail(child)).task.waiting, [])
+})
+
+test('independent copies include original instructions and the exact reviewed candidate', async t => {
+  const h = await setup(t)
+  const { task: { id } } = await h.write('create', { title: 'Original', body: 'First instructions', assigneeId: agentA, reviewerId: agentB })
+  await h.auto(true)
+  const a = await h.running(id)
+  await h.auto(false)
+  const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'candidate one' })
+  a.end()
+  await until(() => !h.task(id).currentRunId)
+  await h.write('transition', { id, revision: h.task(id).revision, to: 'ready', runId: task.candidate.runId, reason: 'redo' })
+  await h.write('update', { id, revision: h.task(id).revision, body: 'Changed instructions' })
+  const reviewSourceId = task.reviewTaskId
+  const { task: copy } = await h.write('create', { title: 'Copy', reviewSourceId, assigneeId: agentB })
+  assert.equal(copy.reviewOf, undefined)
+  await h.auto(true)
+  await h.running(copy.id)
+  assert.match(h.current(copy.id).prompt, /Original.*First instructions.*candidate one/s)
+  const second = await h.running(id)
+  await h.call('kanban_request_review', second.session, { id, summary: 'candidate two' })
+  delete h.task(reviewSourceId).reviewContext
+  const legacy = await h.detail(reviewSourceId)
+  assert.equal(legacy.task.reviewContext.summary, 'candidate one')
+  const legacyCopy = await h.write('create', { title: 'Legacy', reviewSourceId })
+  assert.equal(legacyCopy.task.reviewContext.summary, 'candidate one')
+})
+
+test('missing reservations survive negative reads and cleanup only accepts explicit removal', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const sid = 'reserved-late'
+  let attempts = 0
+  h.agents.openAuxiliary = async (agentId, operationId) => {
+    h.agents.owners.set(sid, { agentId, operationId, ready: false })
+    h.agents.sessionFor = () => sid
+    throw new Error('creation not confirmed')
+  }
+  h.services.sessionQuery = { async inspectSession() {
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  h.agents.discardReservation = async () => {
+    attempts++
+    if (attempts === 1) return false
+    if (attempts === 2) return undefined
+    return h.agents.owners.delete(sid)
+  }
+  const id = await h.create('missing')
+  await h.auto(true)
+  await until(() => h.task(id).status === 'blocked')
+  assert.equal(attempts, 0)
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  now += 31000
+  for (const count of [1, 2, 3]) {
+    await h.scan()
+    await until(() => attempts === count)
+    assert.deepEqual(h.registry.archivedSessionIds, [])
+  }
+  const [run] = (await h.detail(id)).runs
+  assert.equal(run.reservationReleased, true)
+  assert.equal(run.sessionId, undefined)
+  h.openSession(sid)
+  assert.deepEqual(await h.call('kanban_list', h.sessions.get(sid), {}), { unavailable: true })
+  await h.scan()
+  await until(() => h.registry.archivedSessionIds.includes(sid))
+  assert.equal((await h.detail(id)).runs[0].sessionId, sid)
+})
+
+test('recovery after reservation deletion never archives a missing session', async t => {
+  const h = await setup(t)
+  const id = await h.create('interrupted stop')
+  await h.auto(true)
+  await h.running(id)
+  await h.unmount()
+  const run = h.current(id)
+  h.agents.owners.delete(run.sessionId)
+  h.sessions.delete(run.sessionId)
+  h.live.delete(run.sessionId)
+  Object.assign(run, { status: 'preparing', stop: { kind: 'user', deadline: Date.now() - 1, reason: 'stop' } })
+  delete run.messageId
+  h.services.sessionQuery = { async inspectSession() {
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  const reopened = await mount(t, { ...h, dir: h.profile })
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).pendingVerificationRunId, null)
+  assert.equal(h.storage.data.get('runs').get(run.id).status, 'interrupted')
+  await reopened.scan()
+  assert.deepEqual(h.registry.archivedSessionIds, [])
+})
+
+test('a failed inspection is reconciled when a later scan confirms no session was created', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const h = await setup(t)
+  const sid = 'uncreated'
+  const gate = Promise.withResolvers()
+  h.agents.openAuxiliary = async (agentId, operationId) => {
+    h.agents.owners.set(sid, { agentId, operationId, ready: false })
+    h.agents.sessionFor = () => sid
+    return gate.promise
+  }
+  let unavailable = true
+  h.services.sessionQuery = { async inspectSession() {
+    if (unavailable) throw new Error('query failed')
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  h.agents.discardReservation = async () => h.agents.owners.delete(sid)
+  const id = await h.create('no session')
+  await h.auto(true)
+  const { operationId: runId } = await until(() => h.agents.owners.get(sid))
+  await h.write('stop', { id, runId })
+  gate.reject(new Error('failed'))
+  await until(() => h.task(id).pendingVerificationRunId)
+  unavailable = false
+  now += 31000
+  await h.scan()
+  await until(() => !h.task(id).pendingVerificationRunId)
+  const [run] = (await h.detail(id)).runs
+  assert.equal(run.status, 'interrupted')
+  assert.equal(run.sessionId, undefined)
+  assert.equal(h.agents.owners.has(sid), false)
+  assert.equal(h.task(id).status, 'blocked')
+  assert.deepEqual(h.registry.archivedSessionIds, [])
 })
