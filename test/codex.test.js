@@ -94,6 +94,14 @@ test('Codex uses private persistent threads, streams new text and rejects native
   assert.equal(resume.params.threadId, primary.threadId)
   assert.equal(resume.params.config.mcp_servers.test.enabled, false)
   assert.match(resume.params.developerInstructions, /ROLE_MARKER/)
+  for (const { params } of calls.filter(e => ['thread/start', 'thread/resume'].includes(e.method))) {
+    assert.equal(params.sandbox, 'read-only')
+    assert.equal(params.approvalPolicy, 'never')
+    assert.match(params.developerInstructions, /DSH separately controls tool permissions/)
+    assert.match(params.developerInstructions, /dsh_tools.*dsh_call.*edit or write/)
+    assert.match(params.developerInstructions, /DSH catalog and actual tool results before reporting a permission blocker/)
+    assert.match(params.developerInstructions, /Respect denials/)
+  }
   const turns = calls.filter(e => e.method === 'turn/start')
   assert.deepEqual(turns.map(e => e.params.input[0].text), ['first', 'second', 'third'])
   assert.equal(turns[0].params.effort, 'high')
@@ -209,6 +217,7 @@ test('legacy Codex threads keep their history and cannot acquire tool permission
   assert.equal(resume.params.threadId, binding.threadId)
   assert.equal(resume.params.dynamicTools, undefined)
   assert.match(resume.params.developerInstructions, /Do not invoke tools/)
+  assert.doesNotMatch(resume.params.developerInstructions, /dsh_call/)
   const { step } = await bridge.tools()
   await assert.rejects(step(), /线程不支持工具/)
 })
