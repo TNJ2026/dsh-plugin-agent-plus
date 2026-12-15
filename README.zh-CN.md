@@ -10,10 +10,10 @@
 
 从旧包 `dsh-personal-context` 升级时，先停用旧插件，避免两个插件同时注册相同的工具和路由。若在 profile 的 `cordis.patch.yml` 中自定义过插件配置，将对应的 `id` 改为 `dsh-plugin-agent-plus`。原有个人文件目录、会话 Preset、存储标识和 API 路径保持不变。
 
-使用已打包的安装包，或按构建说明生成定时任务组件后在插件目录运行 `npm pack`。[打包说明](automation/README.md)。
+下载 [v0.38.0 安装包](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.0/dsh-plugin-agent-plus-0.38.0.tgz)。如需从源码打包，按[构建说明](automation/README.md)生成定时任务组件，再在插件目录运行 `npm pack`。
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.36.0.tgz
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.0.tgz
 ```
 
 使用 Desktop 时，在 Desktop 的插件管理中安装这份包，或使用 Desktop 随附的 DSH CLI 把包安装到 desktop profile。安装后重新打开相应的 DSH 界面。
