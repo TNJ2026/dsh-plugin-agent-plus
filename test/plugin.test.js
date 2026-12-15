@@ -22,8 +22,12 @@ function session(id, preset, system = '', cwd) {
   }
 }
 
-async function mount(t, sessions = [], services = {}) {
+async function mount(t, sessions = [], services = {}, savedSettings) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-plugin-test-'))
+  if (savedSettings) {
+    mkdirSync(join(dir, 'personal-context'))
+    writeFileSync(join(dir, 'personal-context', 'agent-plus.json'), JSON.stringify(savedSettings))
+  }
   const skills = new Map()
   const routes = new Map()
   const tools = new Map()
@@ -719,12 +723,8 @@ test('interrupted claims are reconciled from durable splices and ignore resumed 
   assert.equal(missingManagedInput([append, start, { ...claim, data: { ...claim.data, outcome: 'canceled' } }, end], [], {}), false)
 })
 
-test('Agent Plus switches persist independently, reuse tool search and preserve locked snapshots', async t => {
-  const host = await mount(t)
-  const original = session('before', personalPreset)
-  const signal = new AbortController().signal
-  const pinned = host.prompt(original, signal)
-  await host.step(original, signal)
+test('Agent Plus switches persist independently, reuse tool search and ignore retired context settings', async t => {
+  const host = await mount(t, [], {}, { values: { memory: false, soul: false, user: false } })
   const state = async () => (await host.request('settings')).json()
   const toggle = async (key, enabled) => {
     const response = await host.request('settings', { key, enabled })
@@ -732,7 +732,7 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 16)
+  assert.equal(Object.keys(initial.values).length, 13)
   assert.equal(host.hasRoute('agents'), true)
   assert.equal(host.hasRoute('agent-im'), false)
   assert.equal(Object.hasOwn(initial.values, 'agentIm'), false)
@@ -748,16 +748,14 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
   assert.equal(initial.values.skillReviewEnabled, false)
   assert.equal(initial.values.reviewCorrectionTrigger, false)
   assert.equal((await host.request('settings', { key: 'unknown', enabled: true })).status, 400)
-  assert.equal((await host.request('settings', { key: 'soul', enabled: 1 })).status, 400)
-  assert.equal((await host.request('settings', { key: 'user', enabled: false }, { 'content-type': 'text/plain' })).status, 415)
-  await toggle('memory', false)
-  await toggle('user', false)
-  assert.equal(host.prompt(original), pinned)
+  assert.equal((await host.request('settings', { key: 'memoryWrite', enabled: 1 })).status, 400)
+  assert.equal((await host.request('settings', { key: 'memoryWrite', enabled: false }, { 'content-type': 'text/plain' })).status, 415)
+  for (const key of ['memory', 'soul', 'user']) {
+    assert.equal(Object.hasOwn(initial.values, key), false)
+    assert.equal((await host.request('settings', { key, enabled: false })).status, 400)
+  }
   const current = session('after', personalPreset)
-  assert.match(host.prompt(current), /Soul 文本/)
-  assert.doesNotMatch(host.prompt(current), /初始记忆|User 文本/)
-  await toggle('soul', false)
-  assert.equal(host.prompt(current), '')
+  assert.match(host.prompt(current), /## Soul\n\nSoul 文本[\s\S]*## User\n\nUser 文本[\s\S]*## Memory\n\n初始记忆/)
   assert.equal((await (await host.request('files')).json()).values.memory, '初始记忆')
   await toggle('memoryWrite', false)
   assert.equal((await host.propose(current, 'blocked')).success, false)
@@ -784,7 +782,6 @@ test('Agent Plus switches persist independently, reuse tool search and preserve 
   assert.equal(restored.enabled('reviewCorrectionTrigger'), true)
   assert.equal(restored.enabled('skillReviewEnabled'), true)
   assert.ok(restored.since('skillReviewEnabled') > 0)
-  assert.equal(restored.enabled('soul'), false)
 })
 
 test('memory library isolates workspaces, rejects stale writes and restores prior content', async t => {
