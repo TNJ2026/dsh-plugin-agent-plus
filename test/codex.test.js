@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { toolGuard } from '../lib/cli-tools.js'
 import { openCodex } from '../lib/codex-adapter.js'
 import { codexProvider, startServer } from '../lib/codex-server.js'
 
@@ -22,7 +23,7 @@ function setup(t) {
   const records = { threads: new Map(), catalog: new Map() }
   const item = { id: crypto.randomUUID(), phase: 'ready', enabled: true }
   const managed = { toolDenied: (owner, name) => owner.deny?.includes(name), bySession: sid => ['primary', 'aux'].includes(sid) ? item : undefined, validReady: () => true }
-  async function boot(start = signal => startServer(signal, binary)) {
+  async function boot(start = signal => startServer(signal, binary), toolLimits) {
     let adapter, fetch, release
     const ctx = {
       storageDomain: { open: spec => ({ close() {}, table: name => ({
@@ -35,7 +36,7 @@ function setup(t) {
         return () => {}
       } } }) },
     }
-    const bridge = await openCodex(ctx, managed, start)
+    const bridge = await openCodex(ctx, managed, start, toolLimits)
     bridge.registerRoute({ connection: { fetch: { register: route => { fetch = route.fetch } } } })
     const connect = async () => {
       const response = await fetch(new Request('http://localhost/', {
@@ -52,9 +53,9 @@ function setup(t) {
       return Array.fromAsync(call.stream({ model: 'codex-test', reasoningEffort: 'high', signal, sessionId: id,
         messages: [{ role: 'user', id: 'past', content: [{ type: 'text', text: 'PRIVATE_HISTORY' }] }, message], ...extra }))
     }
-    async function tools(signal = AbortSignal.timeout(5000)) {
+    async function tools(signal = AbortSignal.timeout(5000), text = 'TOOLS') {
       const session = { id: 'primary', header: { cwd } }
-      const messages = [{ role: 'user', id: 'prompt', content: [{ type: 'text', text: 'TOOLS' }] }]
+      const messages = [{ role: 'user', id: 'prompt', content: [{ type: 'text', text }] }]
       const call = await adapter.prepareCall(codexProvider, 'codex-test')
       async function step(result) {
         if (result) messages.push(result)
@@ -183,6 +184,46 @@ test('dynamic tools use native DSH steps, filter the catalog and relay the exact
   assert.deepEqual(JSON.parse(replies[0].contentItems[0].text), ['read'])
   assert.equal(replies[5].contentItems[0].text, 'SAFE_RESULT')
   assert.equal(replies[6].contentItems[0].text, 'USER_DENIED')
+})
+
+test('Codex completes a turn with more than 128 DSH tool executions', async t => {
+  const { boot } = setup(t)
+  const bridge = await boot()
+  t.after(() => bridge.close())
+  await bridge.connect()
+  const { step } = await bridge.tools(undefined, 'LONG_TOOLS')
+  let events = await step()
+  for (let i = 0; i < 130; i++) {
+    const block = events.at(-2).block
+    assert.equal(block.name, 'read')
+    events = await step({ role: 'tool', toolCallId: block.id, content: [{ type: 'text', text: 'ok' }] })
+  }
+  assert.equal(events.at(-1).reason.kind, 'stop')
+})
+
+test('Codex enforces separately configured catalog and execution limits across steps', async t => {
+  const { boot } = setup(t)
+  const bridge = await boot(undefined, { cliMaxToolCalls: 1, cliMaxToolQueries: 2 })
+  t.after(() => bridge.close())
+  await bridge.connect()
+  const { step } = await bridge.tools(undefined, 'LONG_TOOLS')
+  const block = (await step()).at(-2).block
+  assert.equal(block.name, 'read')
+  await assert.rejects(step({ role: 'tool', toolCallId: block.id, content: [] }), /Codex 单轮工具调用已达上限（1 次）/)
+  const next = await bridge.tools(undefined, 'LONG_TOOLS')
+  assert.equal((await next.step()).at(-2).block.name, 'read')
+  next.end()
+})
+
+test('CLI guards bound both budgets and reject duplicate IDs across tool types', () => {
+  const guard = toolGuard('Claude')
+  for (let i = 0; i < 1024; i++) {
+    guard({ tool: 'dsh_tools', callId: 'query-' + i })
+    guard({ tool: 'dsh_call', callId: 'action-' + i })
+  }
+  assert.throws(() => guard({ tool: 'dsh_call', callId: 'query-0' }), /工具请求 ID 重复/)
+  assert.throws(() => guard({ tool: 'dsh_tools', callId: 'query-extra' }), /查询已达上限（1024 次）/)
+  assert.throws(() => guard({ tool: 'dsh_call', callId: 'action-extra' }), /调用已达上限（1024 次）/)
 })
 
 test('missing results, cancellation and early turn end release suspended Codex calls', async t => {

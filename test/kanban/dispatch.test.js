@@ -55,9 +55,9 @@ async function setup(t, config = {}) {
         events.push({ type: 'turn/start', data: { turn: ++turn } }, { type: 'user/message', data: message },
           { type: 'step/start', data: { turn, step: 1 } })
       },
-      end(kind = 'completed') {
+      end(kind = 'completed', error) {
         if (this.status === 'idle') return
-        events.push({ type: 'turn/end', data: { turn, reason: { kind } } })
+        events.push({ type: 'turn/end', data: { turn, reason: { kind, error } } })
         this.status = 'idle'
         idle.resolve()
       },
@@ -125,6 +125,23 @@ test('incomplete and failed attempts count once, keep distinct snapshots and sto
   await h.write('transition', { id, revision: detail.task.revision, to: 'ready' })
   assert.match((await h.call('kanban_block', a.session, { id, reason: 'old' })).error, /当前执行/)
   assert.equal(h.task(id).failures, 0)
+})
+
+test('board reports CLI limits without copying arbitrary provider messages into comments', async t => {
+  const h = await setup(t, { kanbanFailureLimit: 1 })
+  await h.auto(true)
+  for (const message of ['Codex 单轮工具调用已达上限（1024 次）。', 'private provider payload']) {
+    const id = await h.create('work')
+    await h.scan()
+    const agent = await h.running(id)
+    agent.end('error', { message, code: 'UNKNOWN' })
+    await until(() => h.task(id).status === 'blocked')
+    const detail = await h.detail(id)
+    const expected = '执行未成功：' + (message.startsWith('Codex') ? message : '请打开执行会话查看错误详情。')
+    assert.equal(detail.task.lastFailure, expected)
+    assert.equal(detail.runs[0].endReason, expected)
+    assert.equal(detail.comments[0].body, expected)
+  }
 })
 
 test('user stop archives only the run session and does not count a failure', async t => {

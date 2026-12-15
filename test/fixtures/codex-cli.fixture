@@ -30,8 +30,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if (params.input[0].text === 'WAIT') return
     write({ method: 'item/commandExecution/requestApproval', id: 999, params: ids })
     notify('item/agentMessage/delta', { threadId: 'foreign', delta: 'LEAK' })
-    if (params.input[0].text === 'TOOLS') {
-      const queue = [
+    if (['TOOLS', 'LONG_TOOLS'].includes(params.input[0].text)) {
+      const queue = params.input[0].text === 'LONG_TOOLS' ? [
+        ['dsh_tools', { name: '' }],
+        ['dsh_tools', { name: 'read' }],
+        ...Array.from({ length: 130 }, () => ['dsh_call', { name: 'read', args: '{}' }]),
+      ] : [
         ['dsh_tools', { name: '' }],
         ['dsh_tools', { name: 'read' }],
         ['dsh_call', { name: 'unknown', args: '{}' }],
