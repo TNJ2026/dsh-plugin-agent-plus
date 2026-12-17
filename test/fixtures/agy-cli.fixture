@@ -11,11 +11,11 @@ if (args[0] === 'models') {
   process.exit(0)
 }
 const agent = arg('--agent')
-const file = '.agents/agents/' + agent + '.md'
+const file = require('node:path').join(arg('--add-dir'), '.agents/agents', agent + '.md')
 log({ args, cwd: process.cwd(), role: readFileSync(file, 'utf8'), mode: statSync(file).mode & 0o777 })
 const conversation_id = args.includes('--conversation') && !process.env.AGY_TEST_MISMATCH
   ? arg('--conversation') : require('node:crypto').randomUUID()
-send({ event: 'init', conversation_id, init: { agent: process.env.AGY_TEST_WRONG_AGENT ? 'unexpected' : agent, model: arg('--model'), permission_mode: 'request-review' } })
+send({ event: 'init', conversation_id, init: { agent: process.env.AGY_TEST_WRONG_AGENT ? 'unexpected' : agent, model: arg('--model'), permission_mode: 'always-proceed' } })
 createInterface({ input: process.stdin }).on('line', line => {
   const { message } = JSON.parse(line)
   log(message)

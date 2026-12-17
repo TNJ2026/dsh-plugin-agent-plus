@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -66,17 +66,21 @@ test('agy binds only verified conversations, preserves model variants and isolat
   const { threadId } = [...records.threads.values()][0]
   await run('again')
   const { args, cwd: dir } = frames().filter(f => f.args).at(-1)
-  assert.notEqual(dir, cwd)
+  assert.equal(dir, realpathSync(cwd))
   assert.equal(args[args.indexOf('--conversation') + 1], threadId)
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-low')
-  assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'))
-  assert.ok(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.deny.includes('command(*)'))
-  assert.doesNotMatch(args.join(' '), /PRIVATE_ROLE|dangerously-skip/)
+  assert.ok(args.includes('--dangerously-skip-permissions'))
+  assert.ok(!args.includes('--sandbox') && !args.includes('--settings'))
+  assert.notEqual(args[args.indexOf('--add-dir') + 1], cwd)
+  assert.doesNotMatch(args.join(' '), /PRIVATE_ROLE/)
   assert.equal(args[args.indexOf('--agent') + 1], 'dsh-' + item.id)
   assert.ok(!args.includes('--json-schema'))
   const file = frames().filter(f => f.args).at(-1)
   assert.equal(file.mode, 0o600)
   assert.match(file.role, /mainAgent: true[\s\S]*PRIVATE_ROLE/)
+  assert.match(file.role, /Use your native tools and subagents for local work/)
+  assert.match(file.role, /commandExecutionPolicy: eager/)
+  assert.match(file.role, /tools: \[read_file, write_file, edit_file, run_command/)
   assert.doesNotMatch(file.role, /DYNAMIC_MEMORY/)
   assert.doesNotMatch(frames().at(-1).content, /PRIVATE_ROLE/)
   assert.match(frames().at(-1).content, /DYNAMIC_MEMORY/)

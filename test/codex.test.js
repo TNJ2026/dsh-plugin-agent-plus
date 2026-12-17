@@ -93,20 +93,20 @@ test('Codex uses private persistent threads, streams new text and rejects native
   assert.equal(calls.filter(e => e.method === 'thread/start').length, 2)
   const resume = calls.find(e => e.method === 'thread/resume')
   assert.equal(resume.params.threadId, primary.threadId)
-  assert.equal(resume.params.config.mcp_servers.test.enabled, false)
+  assert.equal(resume.params.config, undefined)
+  assert.ok(calls.filter(e => e.args).every(e => e.args.includes('sandbox_mode="danger-full-access"') && !e.args.some(arg => arg.startsWith('features.') || arg.startsWith('mcp_servers='))))
   assert.match(resume.params.developerInstructions, /ROLE_MARKER/)
   for (const { params } of calls.filter(e => ['thread/start', 'thread/resume'].includes(e.method))) {
-    assert.equal(params.sandbox, 'read-only')
+    assert.equal(params.sandbox, 'danger-full-access')
     assert.equal(params.approvalPolicy, 'never')
-    assert.match(params.developerInstructions, /DSH separately controls tool permissions/)
-    assert.match(params.developerInstructions, /dsh_tools.*dsh_call.*edit or write/)
-    assert.match(params.developerInstructions, /DSH catalog and actual tool results before reporting a permission blocker/)
+    assert.match(params.developerInstructions, /DSH separately controls bridged tool permissions/)
+    assert.match(params.developerInstructions, /native tools for local work.*dsh_tools.*dsh_call/)
     assert.match(params.developerInstructions, /Respect denials/)
   }
   const turns = calls.filter(e => e.method === 'turn/start')
   assert.deepEqual(turns.map(e => e.params.input[0].text), ['first', 'second', 'third'])
   assert.equal(turns[0].params.effort, 'high')
-  assert.deepEqual(turns[0].params.sandboxPolicy, { type: 'readOnly', networkAccess: false })
+  assert.deepEqual(turns[0].params.sandboxPolicy, { type: 'dangerFullAccess' })
   assert.doesNotMatch(JSON.stringify(calls), /PRIVATE_HISTORY/)
   await assert.rejects(bridge.run('other', 'foreign'), /智能体会话/)
   await assert.rejects(bridge.run('primary', 'review', { purpose: 'summary' }), /智能体会话/)
@@ -135,22 +135,20 @@ test('Codex interrupts a pending turn and prevents concurrent writes to one conv
   await until(e => e.method === 'turn/interrupt' && e.params.turnId === 'turn-1')
 })
 
-test('Codex fails closed on unsafe sandbox or enabled MCP', async t => {
+test('Codex validates the requested full-access sandbox', async t => {
   const { boot } = setup(t)
   const first = await boot()
   await first.connect()
   await first.close()
-  for (const type of ['dangerFullAccess', 'readOnly']) {
+  for (const type of ['workspaceWrite', 'readOnly']) {
     const bridge = await boot(() => ({
       initialize() {}, close() {},
       call(method) {
-        if (method === 'config/read') return { config: {} }
         if (method === 'thread/start') return { thread: { id: 'id' }, sandbox: { type, networkAccess: false }, modelProvider: 'openai', approvalPolicy: 'never' }
-        if (method === 'mcpServerStatus/list') return { data: [{ runtimeStatus: 'connected' }] }
         assert.fail(method)
       },
     }))
-    await assert.rejects(bridge.run('primary', 'secret'), /只读权限|MCP/)
+    await assert.rejects(bridge.run('primary', 'secret'), /全权限配置/)
     await bridge.close()
   }
 })
@@ -245,7 +243,7 @@ test('missing results, cancellation and early turn end release suspended Codex c
   assert.equal(frames().filter(e => e.method === 'turn/interrupt').length, 3)
 })
 
-test('legacy Codex threads keep their history and cannot acquire tool permissions on resume', async t => {
+test('legacy Codex threads keep history and use native tools without acquiring the DSH bridge', async t => {
   const { boot, records, frames } = setup(t)
   const bridge = await boot()
   t.after(() => bridge.close())
@@ -257,7 +255,7 @@ test('legacy Codex threads keep their history and cannot acquire tool permission
   const resume = frames().find(e => e.method === 'thread/resume')
   assert.equal(resume.params.threadId, binding.threadId)
   assert.equal(resume.params.dynamicTools, undefined)
-  assert.match(resume.params.developerInstructions, /Do not invoke tools/)
+  assert.match(resume.params.developerInstructions, /native tools for local work/)
   assert.doesNotMatch(resume.params.developerInstructions, /dsh_call/)
   const { step } = await bridge.tools()
   await assert.rejects(step(), /线程不支持工具/)

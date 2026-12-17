@@ -54,6 +54,27 @@ test('operation IDs replay the original result and reject different input', asyn
   assert.equal((await host.request()).body.tasks.length, 1)
 })
 
+test('deleting a task removes its card and dependency links without deleting its children', async t => {
+  const host = await enabled(t)
+  const parent = await create(host, { title: 'parent' })
+  const child = await create(host, { title: 'child', parents: [parent.id] })
+  await host.request({ action: 'comment', operationId: op(), id: parent.id, body: 'note' })
+  const current = (await host.request({ action: 'detail', id: parent.id })).body.task
+  const request = { action: 'delete', operationId: op(), id: parent.id, revision: current.revision }
+  assert.equal((await host.request({ ...request, operationId: op(), revision: 1 })).status, 409)
+  assert.deepEqual((await host.request(request)).body, { deleted: parent.id })
+  assert.deepEqual((await host.request(request)).body, { deleted: parent.id })
+  assert.equal((await host.request({ action: 'detail', id: parent.id, archived: true })).status, 404)
+  const { tasks, links } = (await host.request()).body
+  assert.deepEqual(tasks.map(row => row.id), [child.id])
+  assert.deepEqual(tasks[0].waiting, [])
+  assert.deepEqual(links, [])
+  assert.equal(tasks[0].revision, child.revision + 1)
+  for (const table of ['events', 'comments']) {
+    assert.ok(![...host.storage.data.get(table).values()].some(row => row.taskId === parent.id))
+  }
+})
+
 test('dependencies gate readiness, reject cycles and return ready children to todo', async t => {
   const host = await enabled(t)
   const parent = await create(host, { title: 'parent' })

@@ -76,6 +76,50 @@ async function setup(t, config = {}) {
   return { ...host, auto, services, openSession, live, sessions, registry, deliveries, create, detail, task, current, running, write }
 }
 
+test('automatic dispatch leaves unassigned tasks in Todo until they are assigned', async t => {
+  const h = await setup(t)
+  const unassigned = await h.create('Manual task', null)
+  const assigned = await h.create('Assigned task')
+  await h.auto(true)
+  await h.running(assigned)
+
+  assert.equal(h.task(unassigned).status, 'todo')
+  assert.equal(h.deliveries.length, 1)
+
+  const updated = await h.write('update', { id: unassigned, revision: h.task(unassigned).revision, assigneeId: agentB })
+  assert.equal(updated.task.assigneeId, agentB)
+  await h.scan()
+  await h.running(unassigned)
+  assert.equal(h.deliveries.length, 2)
+})
+
+test('a managed agent without a workspace runs tasks in their selected workspaces', async t => {
+  const h = await setup(t)
+  const workspaces = [{ id: 'one', path: '/one' }, { id: 'two', path: '/two' }]
+  h.registry.list = () => workspaces
+  h.registry.get = id => workspaces.find(item => item.id === id)
+  h.agents.agents.get(agentA).workspaceId = undefined
+  const open = h.agents.openAuxiliary
+  const opened = []
+  h.agents.openAuxiliary = async (agentId, operationId, workspaceId) => {
+    opened.push(workspaceId)
+    return open(agentId, operationId)
+  }
+  assert.match((await h.write('create', { title: 'Missing workspace', assigneeId: agentA })).error, /执行工作区/)
+  const first = (await h.write('create', { title: 'First', assigneeId: agentA, workspaceId: 'one' })).task.id
+  const second = (await h.write('create', { title: 'Second', assigneeId: agentA, workspaceId: 'two' })).task.id
+  await h.auto(true)
+  const a = await h.running(first)
+  assert.equal(h.current(first).workspaceId, 'one')
+  await h.call('kanban_complete', a.session, { id: first, summary: 'finished' })
+  a.end()
+  await until(() => !h.task(first).currentRunId)
+  await h.scan()
+  await h.running(second)
+  assert.equal(h.current(second).workspaceId, 'two')
+  assert.deepEqual(opened, ['one', 'two'])
+})
+
 test('review stays bound to the run, waits for the tree and releases archived dependencies only after settlement', async t => {
   const h = await setup(t)
   const tree = Promise.withResolvers()
@@ -162,6 +206,25 @@ test('user stop archives only the run session and does not count a failure', asy
   await h.scan()
   const done = await h.write('transition', { id, revision: h.task(id).revision, to: 'done', summary: 'manual' })
   assert.equal(done.task.status, 'done')
+  await h.scan()
+  assert.equal(h.deliveries.length, 1)
+})
+
+test('a running task can only be deleted after stopping and settling its execution', async t => {
+  const h = await setup(t)
+  const id = await h.create('delete after stop')
+  await h.auto(true)
+  const a = await h.running(id)
+  const runId = h.current(id).id
+  const remove = () => h.request({ action: 'delete', operationId: randomUUID(), id, revision: h.task(id).revision })
+  assert.equal((await remove()).status, 409)
+  await h.write('stop', { id, runId })
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).status, 'blocked')
+  assert.deepEqual((await remove()).body, { deleted: id })
+  assert.equal(h.task(id), undefined)
+  assert.equal(h.storage.data.get('runs').get(runId).sessionId, a.session.id)
+  assert.equal((await h.request({ action: 'detail', id })).status, 404)
   await h.scan()
   assert.equal(h.deliveries.length, 1)
 })
@@ -443,7 +506,8 @@ test('execution sessions stay scoped to their board across restarts, including c
   a.end()
   await until(() => !h.task(task.id).currentRunId)
   await host.scan()
-  await until(() => h.task(child.task.id).status === 'ready')
+  assert.equal(h.task(child.task.id).status, 'todo')
+  assert.deepEqual((await host.request({ action: 'detail', boardId, id: child.task.id })).body.task.waiting, [])
 })
 
 test('agent review is an independent task, comments on the current candidate and cannot approve it', async t => {
@@ -461,12 +525,34 @@ test('agent review is an independent task, comments on the current candidate and
   await h.scan()
   const b = await h.running(review.id)
   assert.match(h.current(review.id).prompt, /verify.*proposal/s)
+  assert.equal((await h.request({ action: 'delete', operationId: randomUUID(), id, revision: h.task(id).revision })).status, 409)
   const result = { id: review.id, summary: 'needs revision' }
   await h.call('kanban_complete', b.session, result)
   await h.call('kanban_complete', b.session, result)
   assert.equal(h.task(id).status, 'review')
   assert.deepEqual((await h.detail(id)).comments.map(c => c.body), ['needs revision'])
   assert.equal(h.task(id).candidate.summary, 'proposal')
+})
+
+test('deleting an original task cancels its settled outstanding review without losing the review context', async t => {
+  const h = await setup(t)
+  const { task: { id } } = await h.write('create', { title: 'original', assigneeId: agentA, reviewerId: agentB })
+  await h.auto(true)
+  const a = await h.running(id)
+  const { task } = await h.call('kanban_request_review', a.session, { id, summary: 'candidate' })
+  a.end()
+  await until(() => !h.task(id).currentRunId)
+  await h.scan()
+  const reviewId = task.reviewTaskId
+  await h.running(reviewId)
+  assert.equal((await h.request({ action: 'delete', operationId: randomUUID(), id, revision: h.task(id).revision })).status, 409)
+  await h.write('stop', { id: reviewId, runId: h.current(reviewId).id })
+  await until(() => !h.task(reviewId).currentRunId)
+  assert.deepEqual(await h.write('delete', { id, revision: h.task(id).revision }), { deleted: id })
+  assert.equal(h.task(id), undefined)
+  assert.equal(h.task(reviewId).status, 'archived')
+  assert.equal(h.task(reviewId).reviewCanceled, true)
+  assert.equal(h.task(reviewId).reviewContext.summary, 'candidate')
 })
 
 test('a late review cannot append comments to a new submission', async t => {
@@ -665,7 +751,7 @@ test('default agent uses the selected workspace and grants tools only to its act
   await h.auto(true)
   const a = await h.running(id)
   assert.deepEqual(created, [{ sessionId: a.session.id, workspaceId: ws.id }])
-  assert.equal(h.task(manual).status, 'ready')
+  assert.equal(h.task(manual).status, 'todo')
   assert.equal(h.agents.ownerOf(a.session.id), undefined)
   assert.deepEqual(await h.call('kanban_show', session('ordinary'), { id }), { unavailable: true })
   assert.match((await h.call('kanban_show', a.session, { id: manual })).error, /unavailable/)
@@ -901,7 +987,7 @@ test('archived canceled reviews retain the audit flag without blocking dependent
   await until(() => h.task(review).pendingVerificationRunId)
   assert.equal(h.task(review).status, 'archived')
   await h.scan()
-  assert.equal(h.task(child).status, 'ready')
+  assert.equal(h.task(child).status, 'todo')
   assert.deepEqual((await h.detail(child)).task.waiting, [])
 })
 

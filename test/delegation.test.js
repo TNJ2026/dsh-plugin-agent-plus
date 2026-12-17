@@ -210,7 +210,28 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   managed.effective = id => id === 'ordinary' ? direct : managed.bySession(id)
   assert.equal((await run(direct, b)).sourceSessionId, 'ordinary')
   assert.deepEqual((await targets('ordinary')).targets.map(t => t.id), [b.id, c.id])
+  workspace.id = 'first'
+  const originalSessions = workspace.sessionIds
+  workspace.sessionIds = originalSessions.filter(id => id !== b.sessionId)
+  const secondWorkspace = { id: 'second', sessionIds: [b.sessionId] }
+  services.workspaceRegistry.list = () => [workspace, secondWorkspace]
+  const beforeBySession = managed.bySession
+  let execution
+  managed.openAuxiliary = async (agentId, operationId, workspaceId) => {
+    assert.equal(agentId, b.id)
+    assert.equal(workspaceId, 'first')
+    execution = { ...b, sessionId: 'cross-project', auxiliaryBinding: true }
+    workspace.sessionIds.push(execution.sessionId)
+    return { sessionId: execution.sessionId }
+  }
+  managed.bySession = id => id === execution?.sessionId ? execution : beforeBySession(id)
+  const cross = await targets('ordinary')
+  const delegated = await api({ ...task, sourceId: cross.sourceId, requestKey: crypto.randomUUID() })
+  assert.equal(delegated.targetSessionId, 'cross-project')
+  assert.equal(b.sessionId, 'target')
+  workspace.sessionIds = originalSessions
+  services.workspaceRegistry.list = () => [workspace]
   c.archived = true
   services.workspaceRegistry.archivedSessionIds.push('target')
-  assert.deepEqual((await targets('aux')).targets, [])
+  assert.deepEqual((await targets('aux')).targets.map(t => t.id), [b.id])
 })

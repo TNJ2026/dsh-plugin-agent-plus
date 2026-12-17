@@ -9,7 +9,7 @@ if (args.includes('auth')) {
   send({ loggedIn: !process.env.TEST_CLAUDE_LOGOUT, authMethod: 'oauth_token' })
   process.exit(0)
 }
-log({ args })
+log({ args, cwd: process.cwd() })
 const session_id = arg(args.includes('--resume') ? '--resume' : '--session-id')
 const request = (method, params) => send({ type: 'control_request', request_id: method,
   request: { subtype: 'mcp_message', server_name: 'dsh', message: { id: 1, method, params } } })
@@ -23,12 +23,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (frame.request?.subtype === 'initialize') request('tools/list')
   if (frame.response?.request_id === 'tools/list') {
     send({ type: 'control_response', response: { request_id: 'init', subtype: 'success',
-      response: { account: { email: 'private@example.com' }, current_permission_mode: 'dontAsk',
+      response: { account: { email: 'private@example.com' }, current_permission_mode: 'bypassPermissions',
         models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: ['high'] }] } } })
   }
   if (frame.type === 'user') {
     const text = frame.message.content
-    send({ type: 'system', subtype: 'init', session_id, tools: text === 'unsafe' ? ['Bash'] : ['mcp__dsh__dsh_call'] })
+    send({ type: 'system', subtype: 'init', session_id, tools: text === 'missing-bridge' ? ['Bash'] : ['Bash', 'Read', 'Edit', 'mcp__dsh__dsh_call', 'mcp__dsh__dsh_tools'] })
     if (text === 'wait') return
     if (text.startsWith('API Error:')) {
       send({ type: 'result', subtype: 'success', is_error: true, result: text + ' secret-sentinel' })

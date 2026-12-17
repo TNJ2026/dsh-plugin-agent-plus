@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
@@ -52,12 +52,12 @@ async function setup(t) {
     return Array.fromAsync(call.stream({ model: 'sonnet', reasoningEffort: 'high', sessionId: session.id, signal,
       tools: [{ name: 'read' }, { name: 'write' }], messages: result ? [...messages, result] : messages }))
   }
-  return { run, frames, item, records }
+  return { run, frames, item, records, cwd }
 }
 
 test('Claude uses local login and keeps a private thread per agent in the current chat', async t => {
-  const { run, frames, item, records } = await setup(t)
-  await assert.rejects(run('unsafe'), /校验失败/)
+  const { run, frames, item, records, cwd } = await setup(t)
+  await assert.rejects(run('missing-bridge'), /校验失败/)
   assert.equal(records.threads.size, 0)
   const events = await run('first')
   assert.equal(events.find(e => e.type === 'text-delta').text, 'OK')
@@ -68,12 +68,14 @@ test('Claude uses local login and keeps a private thread per agent in the curren
   const [first, second, third] = frames().filter(f => f.args).slice(-3).map(f => f.args)
   assert.equal(first[first.indexOf('--session-id') + 1], second[second.indexOf('--resume') + 1])
   assert.ok(third.includes('--session-id'))
-  assert.ok(first.includes('--safe-mode') && first.includes('--strict-mcp-config'))
-  assert.equal(first[first.indexOf('--tools') + 1], '')
+  assert.ok(first.includes('--dangerously-skip-permissions'))
+  assert.ok(!first.some(arg => ['--safe-mode', '--strict-mcp-config', '--tools', '--allowedTools'].includes(arg)))
+  assert.equal(frames().filter(f => f.args).at(-1).cwd, realpathSync(cwd))
   assert.equal(first[first.indexOf('--effort') + 1], 'high')
   assert.ok(!first.join(' ').includes('ROLE_MARKER'))
   const init = frames().find(f => f.request?.appendSystemPrompt?.includes('ROLE_MARKER')).request
   assert.equal(init.systemPrompt, undefined)
+  assert.match(init.appendSystemPrompt, /native tools for local work.*dsh_tools.*dsh_call/)
   assert.match(init.appendSystemPrompt, /ROLE_MARKER/)
   process.env.TEST_CLAUDE_LOGOUT = '1'
   await assert.rejects(discoverClaude(AbortSignal.timeout(3000)), /claude auth login/)

@@ -3,7 +3,8 @@ const fs = require('node:fs')
 const readline = require('node:readline')
 const { randomUUID } = require('node:crypto')
 const write = frame => console.log(JSON.stringify(frame))
-let config, nextTool
+if (process.env.DSH_CODEX_TEST_LOG) fs.appendFileSync(process.env.DSH_CODEX_TEST_LOG, JSON.stringify({ args: process.argv.slice(2) }) + '\n')
+let nextTool
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line)
   if (process.env.DSH_CODEX_TEST_LOG) fs.appendFileSync(process.env.DSH_CODEX_TEST_LOG, line + '\n')
@@ -16,11 +17,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { model: 'codex-test', displayName: 'Codex Test', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
     { model: 'hidden', hidden: true },
   ] })
-  if (method === 'config/read') return reply({ config: { mcp_servers: { test: {} } } })
-  if (method === 'mcpServerStatus/list') return reply({ data: [{ runtimeStatus: config.test.enabled ? 'connected' : 'disabled' }] })
   if (method === 'thread/start' || method === 'thread/resume') {
-    config = params.config.mcp_servers
-    return reply({ thread: { id: params.threadId || randomUUID() }, modelProvider: 'openai', approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false } })
+    return reply({ thread: { id: params.threadId || randomUUID() }, modelProvider: 'openai', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } })
   }
   if (method === 'turn/start') {
     const ids = { threadId: params.threadId, turnId: 'turn-1', itemId: 'answer' }

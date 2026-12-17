@@ -85,9 +85,11 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       if (tables.catalog && services.catalogs?.[name]) {
         records.set('available', tables.catalog.valueSchema.parse(services.catalogs[name]))
       }
-      if (tables.agents && services.legacyAgent) {
-        const row = tables.agents.valueSchema.parse(services.legacyAgent)
-        records.set(row.id, row)
+      if (tables.agents) {
+        for (const agent of services.legacyAgents ?? []) {
+          const row = tables.agents.valueSchema.parse(agent)
+          records.set(row.id, row)
+        }
       }
       return { close: async () => {}, table: name => ({
         get: id => records.get(id), entries: () => records.entries(),
@@ -280,8 +282,9 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const taskRows = []
   const workspace = { id: 'work', path: directory,
     async attachSession(id) { (this.sessionIds ??= []).push(id) } }
+  const workspaces = [workspace]
   const services = {
-    workspaceRegistry: { get: id => id === workspace.id ? workspace : undefined, list: () => [workspace] },
+    workspaceRegistry: { get: id => workspaces.find(item => item.id === id), list: () => workspaces },
     agents: { get: id => agents.get(id) },
     agentPresets: { list: async () => [{ id: 'dsh-personal-chat' }, { id: 'alternate-preset' }, { id: 'chat' }] },
     schedule: {
@@ -307,9 +310,10 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   let creates = 0
   services.sessionController = {
     async resolveAgent(id) { return { agent: agents.get(id) } },
-    async create({ sessionId, agentPreset }) {
+    async create({ sessionId, agentPreset, workspaceId }) {
       creates += 1
-      const current = session(sessionId, agentPreset, '', directory)
+      const targetWorkspace = services.workspaceRegistry.get(workspaceId)
+      const current = session(sessionId, agentPreset, '', targetWorkspace.path)
       const log = []
       current.seq = 0
       current.snapshotEvents = (offset = 0) => log.slice(offset)
@@ -337,13 +341,14 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
         assert.equal(host.assemble(agent, signal), '')
         earlyRequest = { signal, selection: selected }
       }
-      if (creates > 1) await workspace.attachSession(sessionId)
+      if (creates > 1) await targetWorkspace.attachSession(sessionId)
       return { sessionId, agentPreset }
     },
   }
   const chat = { id: randomUUID(), name: 'Chat', workspaceId: workspace.id, role: 'Chat role',
     model: null, agentPreset: 'chat', version: 1, enabled: true, memoryGeneration: 0, refresh: 0, drafts: {} }
-  services.legacyAgent = chat
+  const alt = { ...chat, id: randomUUID(), name: 'C', role: 'Alternate role', agentPreset: 'alternate-preset' }
+  services.legacyAgents = [chat, alt]
   host = await mount(t, sessions, services)
   services.sessionQuery = { async inspectSession(sessionId, inspect) {
     const current = sessions.find(candidate => candidate.id === sessionId)
@@ -356,7 +361,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     assert.equal(response.status, 200, JSON.stringify(result))
     return result
   }
-  const create = name => request({ action: 'create', name, role: name + '角色', model: null, workspaceId: workspace.id })
+  const create = name => request({ action: 'create', name, role: name + '角色', model: null })
   const left = await create('A')
   const right = await create('B')
   const open = item => request({ action: 'open', id: item.id })
@@ -448,6 +453,31 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     assert.equal(service.ownerOf(created.sessionId).agentId, right.id)
     assert.equal(service.ownerOf(created.sessionId).operationId, operationId)
     await assert.rejects(service.openAuxiliary(randomUUID(), randomUUID()), { status: 404 })
+  })
+  await t.test('unbound agents execute in different workspaces without changing their profile', async () => {
+    const secondDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'managed-agents-second-')))
+    t.after(() => rmSync(secondDirectory, { recursive: true, force: true }))
+    const other = { id: 'other-work', path: secondDirectory, sessionIds: [], async attachSession(id) { this.sessionIds.push(id) } }
+    workspaces.push(other)
+    try {
+      const free = await request({ action: 'create', name: 'Cross-project', role: 'Cross-project role', model: null })
+      assert.equal(free.workspaceId, undefined)
+      assert.equal(free.agentPreset, undefined)
+      const service = services.agentPlusAgents
+      assert.equal(service.get(free.id).workspaceId, undefined)
+      const firstId = randomUUID()
+      const first = await service.openAuxiliary(free.id, firstId, workspace.id)
+      const second = await service.openAuxiliary(free.id, randomUUID(), other.id)
+      assert.notEqual(first.sessionId, second.sessionId)
+      assert.equal(agents.get(first.sessionId).session.header.cwd, directory)
+      assert.equal(agents.get(second.sessionId).session.header.cwd, secondDirectory)
+      assert.equal(agents.get(second.sessionId).session.preset, 'dsh-personal-chat')
+      assert.deepEqual(await service.openAuxiliary(free.id, firstId, workspace.id), first)
+      await assert.rejects(service.openAuxiliary(free.id, firstId, other.id), /工作区/)
+      assert.equal(service.ownerOf(first.sessionId).agentId, free.id)
+      assert.equal(service.ownerOf(second.sessionId).agentId, free.id)
+      assert.equal(service.get(free.id).workspaceId, undefined)
+    } finally { workspaces.pop() }
   })
   await t.test('managed preparation errors declare retryability and only missing reservations can be discarded', async () => {
     const service = services.agentPlusAgents
@@ -594,13 +624,12 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   ])
   const conflict = await host.request('agents', { action: 'associateSession', id: left.id, sessionId: b.sessionId })
   assert.equal(conflict.status, 409)
-  const alt = await request({ action: 'create', name: 'C', workspaceId: workspace.id, role: 'Alternate role',
-    model: null, agentPreset: 'alternate-preset' })
   const alternative = agents.get((await open(alt)).sessionId)
-  assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*Use memory_search/)
+  assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*call memory_search first if available, before inspecting source files or documentation/)
 
   const catalog = await request()
-  assert.deepEqual(catalog.presets.map(entry => entry.id), ['dsh-personal-chat', 'alternate-preset'])
+  assert.equal(catalog.presets, undefined)
+  assert.ok(catalog.items.every(item => item.workspaceId === undefined && item.agentPreset === undefined))
   const blocked = await host.request('agents', { action: 'create', name: 'New', workspaceId: workspace.id,
     role: 'New role', model: null, agentPreset: 'chat' })
   assert.equal(blocked.status, 400)
@@ -613,7 +642,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.equal(host.runtime.text({ agent: { session: { id: 'ordinary' } }, signal }), '')
 
   const customAgent = await request({ action: 'create', name: 'Agent', role: 'display only', prompt: 'system only',
-    avatar: '💻', deny: ['skill:restricted', 'mcp:demo', 'bash'], workspaceId: workspace.id, model: null })
+    avatar: '💻', deny: ['skill:restricted', 'mcp:demo', 'bash'], model: null })
   const live = agents.get((await open(customAgent)).sessionId)
   const text = host.assemble(live, new AbortController().signal)
   assert.match(text, /system only/)
@@ -862,8 +891,7 @@ test('chat advertises agents only while private CLI catalogs validate agent sett
   const { request } = await mount(t, [], { catalogs, llm, sessionController: {}, sessionQuery: {},
     workspaceRegistry: { get: () => workspace, list: () => [workspace] } })
   const { cliModels } = await (await request('agents')).json()
-  const create = (provider, model) => request('agents', { action: 'create', workspaceId: workspace.id,
-    role: 'Review', name: provider, model: { provider, model } })
+  const create = (provider, model) => request('agents', { action: 'create', role: 'Review', name: provider, model: { provider, model } })
   for (const [{ provider, id }] of Object.values(catalogs)) {
     assert.equal(cliModels[provider][0].id, id)
     assert.deepEqual(await adapters.get(provider).listModels(provider), [])

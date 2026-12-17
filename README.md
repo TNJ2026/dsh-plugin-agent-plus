@@ -125,12 +125,11 @@ Ask “Can you find the backup plan we discussed earlier?” Personal Assistant 
 
 ## Managed agents
 
-Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore or delete an agent. All includes unarchived agents. Search matches the agent's name, role, workspace, and model ID.
+Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore or delete an agent. All includes unarchived agents. Search matches the agent's name, role and model ID.
 
 1. Select **New** (新建). Optionally start with a research, programming, writing or scheduling template. Pick an emoji or initials. The description identifies the agent in lists and delegation. The separate role prompt guides model behavior. Existing agents retain their previous role text.
-2. Choose an existing workspace and a session preset. New agents start with **Personal Assistant** selected. You can change the workspace and preset only during creation.
-3. Keep the default model or expand **Model settings** (模型设置) to [choose a model](#choose-a-model).
-4. Select **Create** (创建). Select the agent under **我的智能体** in the conversation’s model picker.
+2. Keep the default model or expand **Model settings** (模型设置) to [choose a model](#choose-a-model).
+3. Select **Create** (创建). Select the agent under **我的智能体** in any workspace's conversation model picker. The workspace and preset belong to the conversation. New managed task conversations use Personal Assistant.
 
 | Detail tab | What you can do |
 | --- | --- |
@@ -140,31 +139,31 @@ Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore o
 
 A duplicate inherits configuration only. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
 
-Tool restrictions apply to the agent’s primary and auxiliary sessions and its subagents. DSH permissions still apply. Skill controls govern the `skill` tool. A terminal may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
+Tool restrictions apply to the agent’s primary and task sessions and its subagents. DSH permissions still apply. Skill controls govern the `skill` tool. A terminal may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
 
 The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
 
 ### Choose a model
 
-The model picker uses the current DSH catalog, grouped by provider. Search by provider, model name, or ID. If two providers offer the same model, choose the entry under the provider you want. Select **Refresh** (刷新) after changing your DSH model configuration.
+The model selector lists the current DSH catalog in a dropdown grouped by provider. If two providers offer the same model, choose the entry under the provider you want. Select **Refresh** (刷新) after changing your DSH model configuration.
 
-The **Reasoning effort** (推理等级) menu appears for models that support it. Switching models clears the previous effort selection. To use the profile's current default again, select **Default model** (默认模型) and save. The panel shows the configured choice separately from the primary conversation's current model when available. Existing auxiliary conversations keep their own models.
+The **Reasoning effort** (推理等级) menu appears for models that support it. Switching models clears the previous effort selection. To use the profile's current default again, select **Default model** (默认模型) and save. The panel shows the configured choice separately from the primary conversation's current model when available. Existing task conversations keep their own models.
 
 ### Codex App Server
 
 1. Install a recent Codex CLI and sign in with ChatGPT using `codex login`. If DSH cannot find the executable, set `DSH_CODEX_BIN` to its absolute path in the DSH host environment and restart DSH.
 2. Open **智能体 → 基本信息 → 模型设置 → Codex App Server → 连接 Codex**. Select a model, optionally choose reasoning effort, and save. Generation uses your ChatGPT account. No API key is required.
-3. Select the agent under **我的智能体** in the model picker and send a text message. You can also use a primary or auxiliary conversation. If DSH resets the preset in an empty conversation, use the restore button before sending. Existing auxiliary conversations keep their models. To switch back, select a model under **DSH 原生模型** and save.
+3. Select the agent under **我的智能体** in the model picker and send a text message. If DSH resets the preset in an existing managed conversation, use the restore button to recover that conversation’s preset. Existing task conversations keep their models. To switch back, select a model under **DSH 原生模型** and save.
 
 Agent Plus launches a local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Each managed conversation gets its own Codex thread with history stored locally by Codex. The plugin sends new text and applicable role, user and memory instructions. Codex may also load workspace instructions. Earlier DSH messages and open Codex Desktop threads are not imported.
 
-Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具与权限** determine availability. The session access mode also restricts file and shell operations. Approve or reject requests inside DSH. Codex runs in a read-only sandbox with its own shell and MCP servers disabled.
+Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具与权限** determine availability. Bridged calls are subject to the session access mode and DSH approvals. Codex starts with `danger-full-access` and approval policy `never`; native tools use the local CLI configuration, including file and shell operations. DSH tool switches and access modes apply to bridged calls.
 
 Agent Plus counts CLI tool requests per turn for Codex, Claude Code and Antigravity. In the plugin configuration, `cliMaxToolCalls` limits execution requests and `cliMaxToolQueries` separately limits catalog and schema queries. Each defaults to 1,024 and accepts integers from 1 to 65,536. Rejected requests count toward their respective limits. A new turn resets both counters.
 
 Review your permissions before use. Tool descriptions, input schemas and text results, including file contents, command output and errors, may be sent to Codex. Attachments and image results are unsupported.
 
-Codex threads created with 0.23.0 retain their history and remain text-only. To use tools, save your Codex model selection and create a new auxiliary conversation.
+Codex threads created with 0.23.0 retain their history and can use native tools. To use the DSH tool bridge, select the agent in a new regular conversation.
 
 ### Claude Code
 
@@ -174,7 +173,7 @@ Codex threads created with 0.23.0 retain their history and remain text-only. To 
 
 Choose **Default** to use the model configured in your CLI. Aliases such as `opus` can resolve to a different model. If your provider rejects an alias, select a supported full model ID.
 
-The plugin uses Claude Code’s streaming interface (tested with 2.1.341), disables built-in tools and exposes DSH tools through a private MCP bridge. DSH checks permissions and handles approvals. New text, role instructions, enabled personal context, workspace path, tool schemas and text results may reach the provider configured in Claude Code. Attachments are unsupported.
+The plugin uses Claude Code’s streaming interface (tested with 2.1.341), starts with `--dangerously-skip-permissions` in the session workspace, enables native tools and exposes DSH tools through a private MCP bridge. DSH checks permissions and handles approvals for bridged calls. New text, role instructions, enabled personal context, workspace path, tool schemas and text results may reach the provider configured in Claude Code. Attachments are unsupported.
 
 ### Antigravity CLI (agy)
 
@@ -184,17 +183,17 @@ The plugin uses Claude Code’s streaming interface (tested with 2.1.341), disab
 
 Starting in 0.31.0, Agent Plus writes the role prompt to a private, temporary [custom agent](https://antigravity.google/blog/introducing-custom-agents/) file and selects it with `agy --agent`. Memory and user context travel with each request. The first message after upgrading or changing the role starts a new Antigravity thread. The DSH conversation stays visible, but earlier messages are not copied to the new CLI thread. Changes to memory alone keep the current thread.
 
-Agent Plus validates one complete JSON response before acting. Invalid or mixed responses stop the turn without executing the proposed tool. Agent Plus uses [headless mode](https://antigravity.google/docs/cli/headless/) with a temporary working directory, terminal sandbox and per-session [permission rules](https://antigravity.google/docs/permissions/?app=antigravity) denying native file, command, URL and MCP actions. Structured requests go through the DSH tool runner and its approval checks. The agent’s instructions, enabled context, workspace path, new text and tool results are sent to Antigravity and can be saved in its local history. The CLI runs with your local account and customizations. Tested with `agy 1.5.30`.
+Agent Plus validates one complete JSON response before acting. Invalid or mixed responses stop the turn without executing the proposed tool. Agent Plus uses [headless mode](https://antigravity.google/docs/cli/headless/) in the session workspace with `--dangerously-skip-permissions`, loading the custom agent file from a private temporary directory. Native tools use the local CLI configuration. Structured DSH requests go through the DSH tool runner and its approval checks. The agent’s instructions, enabled context, workspace path, new text and tool results are sent to Antigravity and can be saved in its local history. The CLI runs with your local account and customizations. Tested with `agy 1.5.30`.
 
 ### Conversations and memory
 
-New managed agents cannot select the native Chat preset. For existing agents using it on DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus supplies the role and memory through required runtime context. Ordinary Chat sessions keep their original behavior.
+Agents can be used from conversations with different presets. Existing managed conversations keep their workspace and preset. Agent Plus supplies the role and memory through required runtime context for existing managed conversations using the native Chat preset.
 
 Disabling an agent keeps its tasks running unless you choose to pause them. When enabling the agent again, you can resume tasks paused by Agent Plus if their target and revision still match. Running tasks are allowed to finish.
 
 Each agent has its own memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** (下次请求应用角色与记忆) in the conversation’s **Personal Context** (个人上下文) tab. If you disable an agent, you can still open its primary conversation from the workspace and search approved memory. Re-enable it to submit new proposals.
 
-Auxiliary conversations share the agent’s approved memory. The agent can search its own history with `agent_session_search`.
+Primary conversations can receive agent delegations in their own workspace. Delegations from other workspaces and Kanban runs get separate task conversations. These conversations share the agent’s approved global memory and recall workspace memory for their own workspace. The agent can search its own history with `agent_session_search`.
 
 Memory and conversation searches are scoped to each agent. Agents in the same workspace share file and terminal access. See the [managed agents design notes in Chinese](docs/managed-agents-plan.zh.md).
 
@@ -202,27 +201,27 @@ Memory and conversation searches are scoped to each agent. Agents in the same wo
 
 Codex, Claude Code and Antigravity models are listed only in agent settings. The chat picker shows native DSH models and **我的智能体** (My agents).
 
-In a regular conversation, open the model picker and select an agent under **我的智能体** (My agents). The agent runs directly in the current conversation. No auxiliary DSH conversation is created. The selected model, reasoning effort, role, memory and tool restrictions apply while that agent is selected. Switch back to a regular model to stop using the agent.
+In a regular conversation, open the model picker and select an agent under **我的智能体** (My agents). The agent runs directly in the current conversation. The selected model, reasoning effort, role, memory and tool restrictions apply while that agent is selected. Switch back to a regular model to stop using the agent.
 
-Files, commands, available tools and approvals use the **current conversation’s workspace, preset and access mode**. The workspace shown next to an agent identifies its configuration. Selecting the agent does not change directories. Existing primary and auxiliary conversations remain available.
+Files, commands, available tools and approvals use the **current conversation’s workspace, preset and access mode**. Selecting an agent keeps the current directory. Existing primary and task conversations remain available.
 
-Native models can see the current conversation history, including earlier replies from other agents. The plugin adds the selected agent’s role and memory only to its own model requests. Codex, Claude Code and Antigravity each use separate local threads per conversation and agent, accept text only and do not import prior DSH messages or threads from older auxiliary conversations.
+Native models can see the current conversation history, including earlier replies from other agents. The plugin adds the selected agent’s role and memory only to its own model requests. Codex, Claude Code and Antigravity each use separate local threads per conversation and agent, accept text only and do not import prior DSH messages or threads from older task conversations.
 
 The agent badge shows the name and conversation type. Click it to open the agent's settings. Once a conversation has messages, hover over its sidebar avatar to see the same details.
 
-To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient works in its primary conversation. The result returns to the originating conversation.
+To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient works in the originating workspace, reusing its primary conversation there or opening a task conversation. The result returns to the originating conversation.
 
 Ordinary chats support manual mentions by default. A regular model does not gain delegation tools. Selecting an agent in the model picker lets that agent delegate from the current conversation when its runtime supports DSH tools.
 
 ### Native subagents and web search
 
-Starting in 0.31.1, Codex, Claude Code and Antigravity agents can use DSH’s `subagent` tool. With the default inherited model, each child runs in a separate CLI thread in the same workspace and inherits the parent’s role and tool restrictions. The plugin does not inject the parent’s user profile or memory into the child. Disabling the owner or invalidating the parent binding stops further CLI calls.
+Starting in 0.31.1, Codex, Claude Code and Antigravity agents can use DSH’s `subagent` tool. With the default inherited model, each child runs in a separate CLI thread in the same workspace and inherits the parent’s role and DSH bridge restrictions. The plugin does not inject the parent’s user profile or memory into the child. Disabling the owner or invalidating the parent binding stops further CLI calls.
 
 The web search toggle under **Tools and permissions** controls access. If search is unavailable, the panel identifies the affected conversation types. Check the provider and credentials in DSH’s web search settings. DSH 0.3.0-rc.1 defaults to `deepseek-search-api` for external CLI routes. Signing in to a CLI alone does not configure search. The `web_fetch` tool works independently.
 
 ### Delegate work between agents
 
-Agents can delegate to each other without configuring permissions. Earlier recipient lists no longer apply. Agent Plus prepares missing primary conversations on the first send. Browsing the list creates no conversations.
+Agents can delegate to each other without configuring permissions. Earlier recipient lists no longer apply. Agent Plus prepares the required execution conversation on the first send. Browsing the list creates no conversations.
 
 The model can list available targets with `agent_delegation_targets`, submit a task with `agent_delegate`, and check progress with `agent_delegation_status`.
 
@@ -232,23 +231,23 @@ An agent may delegate subtasks to a third agent. The same task cannot return to 
 
 ### Companion plugins
 
-Agent Plus provides the `agentPlusAgents` Cordis service for other plugins. `list()` and `get(id)` return each agent's ID, name, enabled state, workspace and primary conversation. `ownerOf(sessionId)` returns the agent bound to a primary or auxiliary conversation, and returns nothing for ordinary chats and native subagents. `openAuxiliary(agentId, operationId)` creates an auxiliary conversation, or returns the one already created for the same operation ID. The service never exposes memory, drafts or prompts.
+Agent Plus provides the `agentPlusAgents` Cordis service for other plugins. `list()` and `get(id)` return each agent's ID, name, enabled state and primary conversation. `ownerOf(sessionId)` returns the agent bound to a primary or task conversation, and returns nothing for ordinary chats and native subagents. `openAuxiliary(agentId, operationId, workspaceId)` creates a task conversation with the Personal Assistant preset in the selected workspace, or returns the existing conversation for the same operation ID. The service never exposes memory, drafts or prompts.
 
 ## Kanban
 
-Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history.
+Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history. Delete a task from its detail panel to remove its card, comments, history and dependency links. Stop any active task or linked review and complete pending execution verification before deleting.
 
-**Automatic dispatch (自动派发)** is off by default. Turning it on includes existing tasks. The dispatcher checks dependencies every 30 seconds and runs one task per assignee at a time by default. Each attempt gets a new auxiliary session. Its agent can complete the task, block it or submit a summary for approval with `kanban_request_review`. Feedback on a returned task goes into the next attempt. Turning off automatic dispatch lets delivered attempts finish.
+**Automatic dispatch (自动派发)** is off by default. Assigned tasks move to Ready automatically once their dependencies are met, including existing tasks. Move unassigned tasks manually. The dispatcher checks dependencies every 30 seconds and runs one task per assignee at a time by default. Each attempt gets a new task session. Its agent can complete the task, block it or submit a summary for approval with `kanban_request_review`. Feedback on a returned task goes into the next attempt. Turning off automatic dispatch lets delivered attempts finish.
 
-Choose **默认 Agent** when creating or editing a task to use the DSH default agent. Select a workspace if more than one is available. With automatic dispatch enabled, each attempt opens a separate session in that workspace using the host’s default preset and model. Its Kanban tools are limited to the active task. Unassigned tasks stay manual.
+When creating or editing a task, choose an execution workspace separately from its assignee. The same managed agent can work on tasks in different workspaces. Each attempt opens a separate session in the selected workspace using the Personal Assistant preset for managed agents. **默认 Agent** uses the host’s default preset and model. Its Kanban tools are limited to the active task. Unassigned tasks stay manual. Older tasks keep their previous execution workspace.
 
 By default two consecutive failures or a one-hour timeout block the task. Open task details to stop a run or inspect its session. Stopping archives the session. File changes and other side effects can still occur until the stop is confirmed. Before clearing a verification flag, confirm the old run has stopped, the message cannot run again and any submitted result is usable. Downstream tasks wait for settlement and verification. Tune the interval, concurrency, timeouts, failure limit and prompt length in `cordis.patch.yml`.
 
-Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and auxiliary conversations. Agents can complete or block only their own tasks. Subagents have no Kanban tools.
+Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and task conversations. Agents can complete or block only their own tasks. Subagents have no Kanban tools.
 
 Ordinary DSH chats can list, inspect, create, comment on and link tasks when Kanban is enabled. They cannot submit results, block a task or request review. For example, “Create a Kanban task to summarize this week's commits and assign it to the default agent in this workspace.”
 
-For `kanban_create`, omit `assignee` for manual work, pass an enabled managed agent ID from `kanban_list`, or use `default` for the current session's workspace. The default agent requires a verified workspace binding. Eligible assigned tasks can start automatically when dispatch is enabled.
+For `kanban_create`, omit `assignee` for manual work, pass an enabled managed agent ID from `kanban_list`, or use `default` for the current session's workspace. Specify `workspaceId` from `kanban_list` when needed; otherwise the task uses the originating conversation’s workspace. The default agent requires a verified workspace binding. Eligible assigned tasks can start automatically when dispatch is enabled.
 
 Kanban defaults to off in new profiles. Disable the standalone `dsh-plugin-kanban` before upgrading to avoid duplicate tools and concurrent writes. The built-in board reuses the profile's `dsh_plugin_kanban` storage domain and honors the standalone switch until you save a Kanban preference in Agent Plus. Turning off Kanban keeps the data.
 
@@ -277,11 +276,11 @@ On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, 
 
 Send `/learn` and describe the workflow. The assistant shows the full draft or diff and the destination path before asking for approval. Skills default to the current project. Choose personal scope explicitly to make a skill available across projects.
 
-### Background skill suggestions
+### Background skill generation
 
 When enabled, the plugin reviews a successfully completed Personal Assistant turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
 
-Open **Skill suggestions** (技能提议) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
+Open **Generate skill** (生成skill) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
 
 | Destination | Default path |
 | --- | --- |
@@ -350,7 +349,7 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 | Group | Controls | What changes |
 | --- | --- | --- |
 | [Memory and review](#personal-assistant-and-memory) | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
-| [Skills and tools](#skills-and-tools) | Manual learning with `/learn`, background skill suggestions, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
+| [Skills and tools](#skills-and-tools) | Manual learning with `/learn`, background skill generation, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
 | Collaboration and messaging | Kanban, Kanban direct-message notifications, automatic dispatch, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
 | Data export | [Web training data export](#training-data-export-and-batch-runs) | The offline CLI remains available. |
 

@@ -30,7 +30,7 @@ async function setup(t) {
     },
   }
   const workspace = { id: 'current', path: '/current', sessionIds: ['chat'] }
-  const services = { llm, workspaceRegistry: { list: () => [workspace], get: () => ({ title: 'Docs' }) },
+  const services = { llm, workspaceRegistry: { list: () => [workspace], get: id => id === workspace.id ? workspace : undefined },
     sessionController: { create() { assert.fail('must not create a second session') } },
     agentDefaultModel: { currentSelection: () => ({ provider: 'native', model: 'fallback' }) } }
   const ctx = {
@@ -61,7 +61,7 @@ async function setup(t) {
 test('agent selection dispatches on the original session without writing identity into its history', async t => {
   const h = await setup(t)
   const models = await h.adapter.listModels()
-  assert.deepEqual(models.map(m => m.name), ['Writer · Docs'])
+  assert.deepEqual(models.map(m => m.name), ['Writer'])
   assert.equal(models[0].context.contextWindow, 32768)
   const before = structuredClone(h.messages)
   h.capture()
