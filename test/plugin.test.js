@@ -364,9 +364,9 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const create = name => request({ action: 'create', name, role: name + '角色', model: null })
   const left = await create('A')
   const right = await create('B')
-  await t.test('managed agent API validates and persists native access with a restricted default for legacy records and copies', async () => {
-    assert.equal(left.nativeAccess, 'restricted')
-    assert.equal((await request({ action: 'detail', id: chat.id })).nativeAccess, 'restricted')
+  await t.test('managed agent API defaults new, legacy and copied agents to full access and preserves explicit choices', async () => {
+    assert.equal(left.nativeAccess, 'full')
+    assert.equal((await request({ action: 'detail', id: chat.id })).nativeAccess, 'full')
     const editable = { name: 'Native policy', role: '', model: null }
     for (const nativeAccess of [null, true, 'danger-full-access']) {
       assert.equal((await host.request('agents', { action: 'create', ...editable, nativeAccess })).status, 400)
@@ -376,12 +376,14 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     const edit = { action: 'edit', ...editable, id: full.id, version: full.version, enabled: true }
     assert.equal((await host.request('agents', { ...edit, nativeAccess: 'always-proceed' })).status, 400)
     assert.equal((await request({ action: 'detail', id: full.id })).nativeAccess, 'full')
-    assert.equal((await request({ action: 'copy', id: full.id, version: full.version })).nativeAccess, 'restricted')
+    assert.equal((await request({ action: 'copy', id: full.id, version: full.version })).nativeAccess, 'full')
     const saved = await request(edit)
     assert.equal(saved.nativeAccess, 'full', 'an older API client can edit other fields')
     const restricted = await request({ ...edit, version: saved.version, nativeAccess: 'restricted', deny: ['mcp:*'] })
     assert.equal(restricted.nativeAccess, 'restricted')
     assert.deepEqual(restricted.deny, ['mcp:*'])
+    const retained = await request({ ...edit, version: restricted.version })
+    assert.equal(retained.nativeAccess, 'restricted', 'an older API client preserves an explicit restriction')
     const { items } = await (await host.request('agents')).json()
     assert.equal(items.find(agent => agent.id === full.id).nativeAccess, 'restricted')
   })
@@ -402,6 +404,77 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   })
   const agentA = agents.get(a.sessionId)
   const agentB = agents.get(b.sessionId)
+  await t.test('managed IM delivery authorizes only saved, currently writable targets and checks session ownership', async () => {
+    const destination = 'lark:test|chat-a'
+    const other = 'lark:test|chat-b'
+    const source = { id: 'source', bot: 'lark:test', chats: ['chat-a', 'chat-b'], writable: true }
+    const calls = []
+    let receipt = 'confirmed'
+    services.im = {
+      chat: key => [destination, other].includes(key) ? { key, bot: 'lark:test', source: 'source', ref: { id: key.split('|')[1] } } : undefined,
+      sources: { get: () => source },
+      status: () => ({ sessions: [{ bindings: [{ chat: destination }] }] }),
+      async send(target, body, options) { calls.push({ target, body, options }); return { status: receipt } },
+    }
+    const editable = { name: 'IM tester', role: '', model: { provider: 'test', model: 'default' } }
+    assert.equal((await host.request('agents', { action: 'create', ...editable, imTargets: ['lark:test|unadmitted'] })).status, 400)
+    const item = await request({ action: 'create', ...editable, imTargets: [destination] })
+    assert.deepEqual(item.imTargets, [destination])
+    const { sessionId } = await open(item)
+    const current = agents.get(sessionId).session
+    const original = current.snapshotEvents
+    current.snapshotEvents = (...args) => [...original(...args), { type: 'step/start', data: { turn: 1, step: 1 } }]
+    const detail = await request({ action: 'detail', id: item.id })
+    assert.deepEqual(detail.availableImTargets, [destination])
+    assert.equal(detail.imAvailable, true)
+    assert.deepEqual(await host.runTool(current, 'agent_im_targets', {}), { destinations: [destination] })
+    const send = (session, args, callId = 'call') => host.runTool(session, 'agent_im_send', args, callId)
+    assert.equal((await send(agentB.session, { destination, text: 'test' })).status, 'failed')
+    assert.equal((await send(session('ordinary-im', personalPreset, '', directory), { destination, text: 'test' })).status, 'failed')
+    assert.equal((await send(current, { destination: other, text: 'test' })).status, 'failed')
+    assert.equal(calls.length, 0)
+    assert.deepEqual(await send(current, { text: 'test' }), { status: 'sent', destination })
+    assert.equal(calls[0].target, destination)
+    assert.match(calls[0].options.operationId, /^agent-im-[a-f0-9]{64}$/)
+    receipt = 'uncertain'
+    assert.equal((await send(current, { text: 'uncertain' }, 'second')).status, 'unknown')
+    const auxiliary = await request({ action: 'newAuxiliary', id: item.id, requestId: randomUUID(), workspaceId: workspace.id })
+    const taskSession = agents.get(auxiliary.sessionId).session
+    taskSession.snapshotEvents = () => [{ type: 'step/start', data: { turn: 1, step: 1 } }]
+    receipt = 'confirmed'
+    assert.equal((await send(taskSession, { text: 'task message' })).status, 'sent')
+    const directId = randomUUID()
+    await services.sessionController.create({ sessionId: directId, agentPreset: personalPreset, workspaceId: workspace.id })
+    const directAgent = agents.get(directId)
+    directAgent.session.snapshotEvents = () => [{ type: 'step/start', data: { turn: 1, step: 1 } }]
+    const alias = { provider: 'agent-plus-agents', model: item.id }
+    directAgent.model.select(alias)
+    assert.equal((await host.managedStep(directAgent, new AbortController().signal, alias)).kind, 'enter')
+    assert.equal((await send(directAgent.session, { text: 'direct message' })).status, 'sent')
+    directAgent.model.select(editable.model)
+    await host.managedStep(directAgent, new AbortController().signal, editable.model)
+    assert.equal((await send(directAgent.session, { text: 'unselected' })).status, 'failed')
+    const copy = await request({ action: 'copy', id: item.id, version: item.version })
+    assert.deepEqual(copy.imTargets, [])
+    source.writable = false
+    assert.deepEqual(await host.runTool(current, 'agent_im_targets', {}), { destinations: [] })
+    assert.equal((await send(current, { text: 'revoked' })).status, 'failed')
+    source.writable = true
+    const edit = { action: 'edit', ...editable, id: item.id, version: item.version, enabled: true }
+    const multiple = await request({ ...edit, imTargets: [destination, other] })
+    assert.equal((await send(current, { text: 'ambiguous' })).status, 'failed')
+    assert.equal((await send(current, { destination: other, text: 'explicit' }, 'explicit')).status, 'sent')
+    const disabled = await request({ ...edit, version: multiple.version, enabled: false })
+    assert.equal((await send(current, { destination, text: 'disabled' })).status, 'failed')
+    const denied = await request({ ...edit, version: disabled.version, deny: ['agent_im_send'] })
+    assert.deepEqual(denied.imTargets, [destination, other], 'legacy edits preserve the authorization')
+    assert.equal((await send(current, { destination, text: 'denied' })).status, 'failed')
+    const revoked = await request({ ...edit, version: denied.version, deny: [], imTargets: [] })
+    assert.deepEqual(revoked.imTargets, [])
+    assert.equal((await send(current, { destination, text: 'removed' })).status, 'failed')
+    assert.equal(calls.length, 5)
+    delete services.im
+  })
   assert.equal((await host.managedStep(agentA, earlyRequest.signal, earlyRequest.selection, [
     { id: 'early', content: [{ type: 'text', text: '尚未发送' }], source: { kind: 'user' } },
   ])).kind, 'reject')

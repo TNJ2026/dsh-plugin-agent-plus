@@ -22,7 +22,7 @@ async function setup(t) {
     rmSync(cwd, { recursive: true, force: true })
   })
   const frames = () => readFileSync(binary + '.log', 'utf8').trim().split('\n').map(JSON.parse)
-  const item = { id: crypto.randomUUID(), direct: true, enabled: true, phase: 'ready' }
+  const item = { id: crypto.randomUUID(), direct: true, enabled: true, phase: 'ready', nativeAccess: 'restricted' }
   const session = { id: 'current', header: { cwd } }
   let childOwner
   const records = { catalog: new Map(), threads: new Map() }
@@ -140,9 +140,9 @@ test('agy stops native subagent steps after revocation without binding the rejec
   assert.notEqual([...records.threads.values()][0].threadId, previous.threadId)
 })
 
-test('agy full access retains its native capabilities and bridge, then starts a sandboxed conversation after revocation', async t => {
+test('agy default full access retains its native capabilities and bridge, then starts a sandboxed conversation after revocation', async t => {
   const { run, item, frames, records, cwd } = await setup(t)
-  item.nativeAccess = 'full'
+  delete item.nativeAccess
   const signal = AbortSignal.timeout(5000)
   const block = (await run('tool', signal)).at(-2).block
   assert.equal(block.name, 'lookup')

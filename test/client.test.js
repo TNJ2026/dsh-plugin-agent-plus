@@ -308,7 +308,8 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     })
   } }
   const item = { id: 'one', name: '研究助手', role: '市场动态', enabled: true, version: 1, chatSearch: false, primarySearch: true,
-    agentPreset: 'dsh-personal-chat', workspaceId: 'demo', model: null, drafts: [], tasks: [], auxiliarySessions: [] }
+    agentPreset: 'dsh-personal-chat', workspaceId: 'demo', model: null, drafts: [], tasks: [], auxiliarySessions: [],
+    imAvailable: true, imTargets: [], availableImTargets: ['lark:test|chat-a'] }
   const catalog = { cliModels: { 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
@@ -356,7 +357,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (change.action === 'statuses') return Response.json({ one: { children: 2 } })
     if (change.action === 'directory') return Response.json({ items: [{ ...item, primary: 'fixed', auxiliary: ['aux'] }] })
     calls.push(change)
-    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model, nativeAccess: change.nativeAccess })
+    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model, nativeAccess: change.nativeAccess, imTargets: change.imTargets })
     return Response.json(item)
   }
   new Function('window', 'document', 'fetch', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(window, document, fetch)
@@ -444,6 +445,13 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(detailNavigation.dataset.scrolled, 'false')
   assert.equal(detailBody.scrollTop, 0)
   assert.match(mount.textContent, /当前对话的联网搜索服务尚未就绪/)
+  const imTarget = () => mount.querySelector('textarea[aria-label="授权的 IM 投递目标"]')
+  const imSelect = [...mount.querySelectorAll('label')].find(label => label.textContent.startsWith('添加已授权的聊天')).control
+  await React.act(async () => {
+    imSelect.value = 'lark:test|chat-a'
+    imSelect.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  assert.equal(imTarget().value, 'lark:test|chat-a')
   const checkbox = [...mount.querySelectorAll('label')].find(el => el.textContent === 'Bash 终端').querySelector('input')
   await React.act(async () => checkbox.click())
   await click('记忆')
@@ -542,6 +550,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     effort.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
   await click('保存')
+  assert.deepEqual(calls.find(entry => entry.action === 'edit').imTargets, ['lark:test|chat-a'])
   assert.deepEqual(calls.find(entry => entry.action === 'edit').model, { provider: 'b', model: 'pro', reasoningEffort: 'high' })
   assert.equal(calls.find(entry => entry.action === 'edit').role, '行业动态')
   assert.equal(calls.find(entry => entry.action === 'edit').avatar, 'svg:review')
@@ -553,10 +562,13 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await click('保存')
   assert.equal(calls.findLast(entry => entry.action === 'edit').model, null)
   assert.equal(calls.findLast(entry => entry.action === 'edit').resetModel, true)
-  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'full')
   await click('工具设置')
   const nativeAccess = () => [...mount.querySelectorAll('label')].find(label => label.textContent === '允许 CLI 原生全权限').control
-  assert.equal(nativeAccess().checked, false)
+  assert.equal(nativeAccess().checked, true)
+  await React.act(async () => nativeAccess().click())
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
   await React.act(async () => nativeAccess().click())
   let confirmed = false
   window.confirm = message => {
@@ -575,7 +587,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
   await click('关闭面板')
   await click('新建智能体')
-  assert.equal(nativeAccess().checked, false)
+  assert.equal(nativeAccess().checked, true)
   assert.equal(mount.querySelector('.ag-form textarea').labels[0].firstChild.textContent, '描述')
   assert.equal(mount.querySelector('.ag-form input').value, '')
   assert.equal(mount.querySelector('button[type=submit]').disabled, true)

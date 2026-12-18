@@ -136,16 +136,22 @@ Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore o
 | Detail tab | What you can do |
 | --- | --- |
 | Basic info (基本信息) | Edit the name, avatar, description, role prompt and model. Enable, disable, duplicate or archive an agent. |
-| Tool settings (工具设置) | Restrict tools, skill calls and MCP services. Open the primary session to discover additional tools. |
+| Tool settings (工具设置) | Restrict tools, skill calls and MCP services, and configure IM delivery destinations. Open the primary session to discover additional tools. |
 | Memory (记忆) | Manage global and workspace entries for this agent. |
 
-A duplicate inherits configuration and starts with restricted CLI native access. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
+A duplicate inherits configuration and starts with full CLI native access. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
 
 DSH tool restrictions apply to the agent’s primary and task conversations and its subagents. Skill controls govern the `skill` tool. DSH session access modes, approvals, `deny` and `mcp:*` apply to DSH tool calls, including bridged calls. A terminal available through DSH may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
 
-Codex, Claude Code and Antigravity default to `restricted` native access for new and existing agents. To grant `full` access to one agent, open its settings, select **允许 CLI 原生全权限**, save and confirm. Full CLI tools can use the local CLI configuration and act beyond DSH tool switches or bridge approvals. The agent’s policy also applies to task and delegation conversations, worktrees and subagents. It is read again for each request. Changing the policy starts a new CLI thread on the next request while keeping the visible DSH conversation. Actions already taken by the CLI still stand.
+Codex, Claude Code and Antigravity default to `full` native access for new, duplicated and previously unconfigured agents. Previously saved `restricted` settings continue to apply. To restrict native tools for an agent, turn off **允许 CLI 原生全权限** in its settings and save. Full CLI tools can use the local CLI configuration and act beyond DSH tool switches or bridge approvals. The DSH tool bridge remains available and bridged calls remain subject to session permissions and approvals. The agent’s policy also applies to task and delegation conversations, worktrees and subagents. It is read again for each request. Changing the policy starts a new CLI thread on the next request while keeping the visible DSH conversation. Actions already taken by the CLI still stand.
 
 The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
+
+### Agent IM delivery
+
+Enable DSH's native IM service and connect a bot. In **智能体 → 工具设置 → IM 投递**, select authorized chats or enter one `bot ID|chat ID` per line and save. Each agent can authorize up to 20 destinations. Removing a destination, disabling the agent, or disabling the IM sending tool stops further sending. Duplicated agents require fresh authorization.
+
+Within an agent conversation, ask the assistant to discover available destinations with `agent_im_targets` and send the specified message with `agent_im_send`. It can omit the destination when exactly one is authorized. The tools work in primary and task conversations and when the agent is selected in a regular chat. They recheck DSH authorization before sending. Subagents do not inherit the delivery grant. Delivery reports distinguish sent, failed and unknown outcomes.
 
 ### Choose a model
 

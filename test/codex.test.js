@@ -22,7 +22,7 @@ function setup(t) {
   })
   const records = { threads: new Map(), catalog: new Map() }
   const workingDirectories = new Map()
-  const item = { id: crypto.randomUUID(), phase: 'ready', enabled: true }
+  const item = { id: crypto.randomUUID(), phase: 'ready', enabled: true, nativeAccess: 'restricted' }
   const managed = { toolDenied: (owner, name) => owner.deny?.includes(name), bySession: sid => ['primary', 'aux'].includes(sid) ? item : undefined, validReady: () => true }
   async function boot(start = (signal, _, nativeAccess) => startServer(signal, binary, nativeAccess), toolLimits) {
     let adapter, fetch, release
@@ -148,12 +148,12 @@ test('Codex fails closed on mismatched sandbox, network, approval policy or MCP 
   await first.connect()
   await first.close()
   for (const [nativeAccess, sandbox, approvalPolicy, mcp, error] of [
-    [undefined, { type: 'dangerFullAccess' }, 'never', null, /权限配置校验/],
+    ['restricted', { type: 'dangerFullAccess' }, 'never', null, /权限配置校验/],
     ['restricted', { type: 'readOnly', networkAccess: true }, 'never', null, /权限配置校验/],
     ['restricted', { type: 'readOnly', networkAccess: false }, 'on-request', null, /权限配置校验/],
     ['restricted', { type: 'readOnly', networkAccess: false }, 'never', { data: [{ runtimeStatus: 'connected' }] }, /MCP 服务/],
     ['restricted', { type: 'readOnly', networkAccess: false }, 'never', { nextCursor: 'more', data: [] }, /MCP 服务/],
-    ['full', { type: 'readOnly', networkAccess: false }, 'never', null, /权限配置校验/],
+    [undefined, { type: 'readOnly', networkAccess: false }, 'never', null, /权限配置校验/],
   ]) {
     item.nativeAccess = nativeAccess
     const bridge = await boot(() => ({
@@ -307,14 +307,14 @@ test('legacy Codex dynamic=false threads with deny rules are rebuilt restricted 
   assert.deepEqual(fresh.params.dynamicTools.map(t => t.name), ['dsh_tools', 'dsh_call'])
 })
 
-test('Codex explicit full access retains dynamic tools and revocation rebuilds primary and auxiliary worktree threads', async t => {
+test('Codex default full access retains dynamic tools and revocation rebuilds primary and auxiliary worktree threads', async t => {
   const { boot, records, frames, item, binary, workingDirectories } = setup(t)
   const bridge = await boot()
   t.after(() => bridge.close())
   await bridge.connect()
   const worktree = join(binary, '..', 'task-worktree')
   workingDirectories.set('aux', worktree)
-  item.nativeAccess = 'full'
+  delete item.nativeAccess
   await bridge.run('aux', 'full auxiliary')
   const signal = AbortSignal.timeout(5000)
   const { step } = await bridge.tools(signal)

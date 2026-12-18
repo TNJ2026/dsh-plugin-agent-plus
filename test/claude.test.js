@@ -20,7 +20,7 @@ async function setup(t) {
     rmSync(cwd, { recursive: true, force: true })
   })
   const frames = () => readFileSync(binary + '.log', 'utf8').trim().split('\n').map(JSON.parse)
-  const item = { id: crypto.randomUUID(), direct: true, enabled: true, phase: 'ready' }
+  const item = { id: crypto.randomUUID(), direct: true, enabled: true, phase: 'ready', nativeAccess: 'restricted' }
   const session = { id: 'current', header: { cwd } }
   const records = { catalog: new Map(), threads: new Map() }
   let adapter, route
@@ -96,11 +96,11 @@ test('Claude rejects restricted startup with bypass mode, native tools or missin
   assert.equal(records.threads.size, 0)
 })
 
-test('Claude full access retains the bridge and revocation discards the process and thread', async t => {
+test('Claude default full access retains the bridge and revocation discards the process and thread', async t => {
   const { run, frames, item, records, cwd, bridge } = await setup(t)
   await run('restricted first')
   const first = [...records.threads.values()][0].threadId
-  item.nativeAccess = 'full'
+  delete item.nativeAccess
   const signal = AbortSignal.timeout(5000)
   const events = await run('read', signal)
   const block = events.at(-2).block
