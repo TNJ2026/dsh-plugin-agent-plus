@@ -133,14 +133,23 @@ test('compression tracks real followups across midnight and restart without leak
 
 test('new compaction and route changes end attribution; unpriced failures block aggregate net', t => {
   const {dir}=profile(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-18T04:00:00Z') })
   const book=ledger(dir,'CNY')
   const done=()=>book.charge(request,'compaction','compact-done',u,{inputTokens:1000,removed:500})
   done()
-  const call={...request,started:Date.now()+1}
+  t.mock.timers.tick(1)
+  const call={...request,started:Date.now()}
   book.tracking.follow(call,u,'stop')
+  t.mock.timers.tick(30)
   done()
+  // A late result from before the second compaction cannot close its tracking window.
   book.tracking.follow({...call,model:'other'},u,'stop')
-  book.tracking.follow(call,u,'stop')
+  assert.deepEqual(book.report().compression.rows.map(r=>r.active),[true,false])
+  t.mock.timers.tick(1)
+  book.tracking.follow({...request,model:'other',started:Date.now()},u,'stop')
+  assert.ok(book.report().compression.rows.every(r=>!r.active))
+  t.mock.timers.tick(1)
+  book.tracking.follow({...request,started:Date.now()},u,'stop')
   book.charge(request,'compaction','compact-failed',undefined)
   const {rows,periods}=book.report().compression
   assert.deepEqual(rows.map(r=>r.actual),[0,0,1])
