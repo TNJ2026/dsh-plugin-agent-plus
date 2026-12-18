@@ -1,0 +1,73 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { observeRead, earlyDecision } from '../lib/prompt-cache/tool-reads.js'
+import { trace, replay, evaluate } from '../scripts/cache-policy-backtest.mjs'
+import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
+
+const route = {provider:'deepseek-official',model:'deepseek-flash'}
+const start = Date.parse('2026-12-07T00:00:00Z')
+const day = 86400000
+const usage = {cacheReadTokens:62976,inputTokens:296,outputTokens:368}
+const rate = deepseekPrice(route.provider,route.model,start)
+const sample = {id:'root',at:start,rate,usage,input:63272,context:63640,span:40782,
+  samples:[44000,52000,62000],activity:6,predicted:5,next:[],completed:[]}
+
+test('tool reads are bounded by completed turns and reset on route or idle gap',()=>{
+  const state = {}
+  const read = (kind,n,at=start,source=route) => observeRead(state,source,kind,n,at)
+  for(let i=0;i<12;i++) read('tool-calls',i)
+  assert.deepEqual(state.samples,[])
+  read('stop',100)
+  read('stop',100)
+  assert.deepEqual(state.samples,[11,0])
+  read('tool-calls',50000)
+  read('stop',100,start+3600001)
+  assert.deepEqual(state.samples,[0])
+  read('tool-calls',50000,start+3600001)
+  read('stop',100,start+3600001,{...route,model:'other'})
+  assert.deepEqual(state.samples,[0])
+})
+
+test('one extra read cannot replace actual activity or cover two missing returns',()=>{
+  const decision = (activityTurns,followups,breakEven,samples=sample.samples) =>
+    earlyDecision({earlyMinTurns:6,earlyToolReads:true},{activityTurns,followups},
+      {removed:40142,breakEven,benefit:1},samples)
+  assert.equal(decision(6,5,6),undefined)
+  assert.equal(decision(5,5,6),'inactive')
+  assert.equal(decision(6,4,4),'inactive')
+  assert.equal(decision(6,5,7),'inactive')
+  assert.equal(decision(6,5,6,[50000,100,50000]),'inactive')
+  assert.equal(decision(6,6,null),'uneconomic')
+})
+
+test('replay excludes children, interrupted windows and incomplete observation periods',()=>{
+  const meter = {measure:()=>({nodes:[1,40782,1].map(tokens=>({tokens})),totalTokens:63640})}
+  assert.equal(trace([{type:'session',origin:'subagent'}],'child',meter),undefined)
+  const events = [{type:'session'}]
+  for (const t of [start,start+5000,start+day]) {
+    const add = (type,data) => events.push({seq:events.length-1,time:t,type,data})
+    add('turn/start')
+    add('step/start')
+    add('assistant/message',{message:{source:route},usage,stream:[{chunk:{reason:{kind:'stop'}}}]})
+    add('turn/end',{reason:{kind:'completed'}})
+  }
+  const session = trace(events,'test',meter)
+  const {rows,interrupted,immature} = replay([session],start+day+60000)
+  assert.deepEqual([interrupted,immature,rows.length],[1,1,1])
+  assert.equal(rows[0].activity,1)
+  assert.equal(rows[0].completed.length,1)
+  assert.equal(rows[0].span,40782)
+})
+
+test('one charge per attribution window, no-return loss and independent budget guards',()=>{
+  const run = (options={})=>evaluate([sample,{...sample,at:start+1000}],6,{earlyToolReads:true,...options})
+  assert.equal(run({earlyToolReads:false}).attempts,0)
+  assert.equal(run({budget:0.05}).attempts,0)
+  assert.equal(run({dailyBudget:0.05}).attempts,0)
+  assert.equal(run({spanFraction:0.9}).attempts,0)
+  const result=run()
+  assert.equal(result.attempts,1)
+  assert.equal(result.overlapping,1)
+  assert.equal(result.net,-result.cost)
+  assert.ok(result.net<0)
+})

@@ -95,7 +95,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
               sent: true, reason: 'compact-done', early: true, model: 'flash', actual: 7, paidAt: 6, net: 0.02,
               active: true, estimatedCost: 0.05 }] }
         } : {}),
-        calibration: { mature: 12, pending: 2 }, compaction: 'observe', early: true, totals, periods, recent: [{ early: true, reason: 'compact-inactive', model: 'flash',
+        calibration: { mature: 12, pending: 2 }, compaction: 'observe', early: true, earlyToolReads: true, totals, periods, recent: [{ early: true, reason: 'compact-inactive', toolObservation: true, model: 'flash',
           sessionId: 's2', time: Date.now(), pressure: 0.765, followups: 3, adjustment: -1, baseFollowups: 4, calibrationSamples: 6, breakEven: 6, contextTokens: 32400, expected: 0.006 }, { purpose: 'normal', reason: 'monitor' }, { purpose: 'cache_warm', reason: 'renewed',
           time: Date.now(), provider: 'fixture', model: 'demo', sessionId: 's1', usage: { cacheReadTokens: 9000 }, estimatedCost: 0.000012 }] })
     }
@@ -155,6 +155,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.match(stats.textContent, /节省 75.0%.*未命中分析（2 次请求）.*仅追加消息.*工具声明/)
   assert.equal(stats.querySelector('li > div:nth-child(2) strong').textContent, 'CNY 0.00')
   assert.match(stats.textContent, /续期记录（1）.*续期成功.*fixture.*demo.*s1.*9,000/)
+  assert.match(stats.textContent, /工具缓存复用 · 已评估 1 次，额外符合压缩条件 0 次/)
   assert.match(stats.textContent, /缓存感知压缩 · 仅评估.*无需等待缓存到期.*提前压缩 · 活跃度或预计续聊次数不足.*76.5%.*32,400 tokens.*预计续聊 3 次.*原预测 4 次.*至少需 6 次.*CNY 0.01/)
   assert.match(stats.textContent, /已观察满 24 小时 12 条，观察中 2 条/)
   const ranges = stats.querySelectorAll('.ap-period button')

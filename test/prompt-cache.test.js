@@ -543,3 +543,61 @@ test('concurrent sessions cannot reserve the same remaining daily budget', async
   pending.resolve()
   await setImmediate()
 })
+
+for (const [scenario, settings, expected] of [
+  ['default policy', {}, 0],
+  ['repeated tool reads', { earlyToolReads: true }, 1],
+  ['interrupted', { earlyToolReads: true }, 0],
+  ['no tool reuse', { earlyToolReads: true }, 0],
+  ['fixed override', { earlyToolReads: true, expectedFollowups: 5 }, 0],
+  ['daily budget', { earlyToolReads: true, dailyBudget: 0.01 }, 0],
+]) test('early request after the idle forecast falls from six to five: '+scenario, async t => {
+  const h = earlyFixture(t, { earlyIdleMs: 60000, ...settings })
+  for (let i=0; i<7; i++) {
+    h.handlers['session/event'](h.agent.session, { type:'turn/start' })
+    if (scenario !== 'no tool reuse') await h.run(request(), chunks(usage, 'tool-calls'))
+    await h.run()
+  }
+  if (scenario === 'interrupted') h.handlers['agent/inbox/inserted']({agent:h.agent})
+  await h.tick(60000)
+  assert.equal(h.summaries.length,expected)
+  if (expected) {
+    const row = h.report().compression.rows.find(r=>r.sent)
+    assert.deepEqual([row.activityTurns,row.followups,row.toolReads],[6,5,1])
+  }
+})
+
+test('tool observation rechecks at idle, excludes cancelled timers and never pays', async t => {
+  const h = earlyFixture(t, { earlyToolReads:true, mode:'observe', earlyIdleMs:60000 }, {mode:'monitor'})
+  const complete = async () => {
+    await h.run(request(), chunks(usage,'tool-calls'))
+    await h.run()
+  }
+  for (let i=0;i<7;i++) await complete()
+  const rows = () => h.report().compression.rows.filter(r=>r.toolObservation)
+  assert.equal(rows().length,6)
+  h.handlers['agent/inbox/inserted']({agent:h.agent})
+  await h.tick(60000)
+  assert.equal(rows().length,6)
+  await complete()
+  await h.tick(60000)
+  assert.equal(rows().length,7)
+  assert.equal(rows()[0].reason,'compact-observe')
+  assert.equal(rows()[0].sent,false)
+  assert.equal(h.summaries.length,0)
+  assert.equal(h.calls.length,0)
+  assert.equal(h.report().compression.periods[1].net,null)
+})
+
+test('observe counts the extra tool-read opportunity only after the idle delay', async t => {
+  const h = earlyFixture(t, { earlyToolReads:true, mode:'observe', earlyIdleMs:60000 }, {mode:'monitor'})
+  for (let i=0;i<7;i++) {
+    await h.run(request(),chunks(usage,'tool-calls'))
+    await h.run()
+  }
+  await h.tick(60000)
+  const [r] = h.report().compression.rows
+  assert.deepEqual([r.reason,r.toolObservation,r.toolReads,r.sent],['compact-observe',true,1,false])
+  assert.equal(h.summaries.length,0)
+  assert.equal(h.report().totals.compaction.requests,0)
+})
