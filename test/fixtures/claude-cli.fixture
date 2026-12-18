@@ -5,6 +5,7 @@ const args = process.argv.slice(2)
 const log = value => appendFileSync(__filename + '.log', JSON.stringify(value) + '\n')
 const send = value => console.log(JSON.stringify(value))
 const arg = name => args[args.indexOf(name) + 1]
+const full = args.includes('--dangerously-skip-permissions')
 if (args.includes('auth')) {
   send({ loggedIn: !process.env.TEST_CLAUDE_LOGOUT, authMethod: 'oauth_token' })
   process.exit(0)
@@ -23,12 +24,14 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (frame.request?.subtype === 'initialize') request('tools/list')
   if (frame.response?.request_id === 'tools/list') {
     send({ type: 'control_response', response: { request_id: 'init', subtype: 'success',
-      response: { account: { email: 'private@example.com' }, current_permission_mode: 'bypassPermissions',
+      response: { account: { email: 'private@example.com' }, current_permission_mode: full || process.env.TEST_CLAUDE_WRONG_MODE ? 'bypassPermissions' : arg('--permission-mode'),
         models: [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: ['high'] }] } } })
   }
   if (frame.type === 'user') {
     const text = frame.message.content
-    send({ type: 'system', subtype: 'init', session_id, tools: text === 'missing-bridge' ? ['Bash'] : ['Bash', 'Read', 'Edit', 'mcp__dsh__dsh_call', 'mcp__dsh__dsh_tools'] })
+    const tools = ['mcp__dsh__dsh_call', 'mcp__dsh__dsh_tools']
+    if (full || text === 'extra-native-tool') tools.push('Bash', 'Read', 'Edit')
+    if (text !== 'missing-init') send({ type: 'system', subtype: 'init', session_id, tools: text === 'missing-bridge' ? ['Bash'] : tools })
     if (text === 'wait') return
     if (text.startsWith('API Error:')) {
       send({ type: 'result', subtype: 'success', is_error: true, result: text + ' secret-sentinel' })

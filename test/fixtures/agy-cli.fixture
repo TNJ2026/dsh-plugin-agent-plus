@@ -11,19 +11,37 @@ if (args[0] === 'models') {
   process.exit(0)
 }
 const agent = arg('--agent')
-const file = require('node:path').join(arg('--add-dir'), '.agents/agents', agent + '.md')
+const full = args.includes('--dangerously-skip-permissions')
+const file = require('node:path').join(full ? arg('--add-dir') : process.cwd(), '.agents/agents', agent + '.md')
 log({ args, cwd: process.cwd(), role: readFileSync(file, 'utf8'), mode: statSync(file).mode & 0o777 })
 const conversation_id = args.includes('--conversation') && !process.env.AGY_TEST_MISMATCH
   ? arg('--conversation') : require('node:crypto').randomUUID()
-send({ event: 'init', conversation_id, init: { agent: process.env.AGY_TEST_WRONG_AGENT ? 'unexpected' : agent, model: arg('--model'), permission_mode: 'always-proceed' } })
+send({ event: 'init', conversation_id, init: { agent: process.env.AGY_TEST_WRONG_AGENT ? 'unexpected' : agent, model: arg('--model'),
+  permission_mode: full || process.env.AGY_TEST_WRONG_MODE ? 'always-proceed' : JSON.parse(arg('--settings')).toolPermission,
+  cwd: process.env.AGY_TEST_WRONG_CWD ? '/unexpected' : process.cwd(),
+  // agy reports a CLI-wide catalog under both modes, including tools the selected agent cannot use.
+  tools: ['run_command', 'write_to_file', 'call_mcp_tool', 'search_web', 'invoke_subagent', 'browser_subagent', 'finish'] } })
 createInterface({ input: process.stdin }).on('line', line => {
   const { message } = JSON.parse(line)
   log(message)
   const prompt = JSON.parse(message.content.slice(message.content.lastIndexOf('\n') + 1))
   const result = { conversation_id, status: 'SUCCESS' }
   if (prompt.user === 'wait') return
+  if (prompt.user === 'native-child') {
+    send({ event: 'step_update', step_update: { conversation_id, step_type: 'subagent', state: 'ACTIVE',
+      tool_name: 'invoke_subagent', subagent_info: { subagents: [{ type_name: 'test-canary' }] } } })
+  }
+  if (['finish', 'unexpected-native-tool'].includes(prompt.user)) {
+    const tool_name = prompt.user === 'finish' ? 'finish' : 'run_command'
+    send({ event: 'step_update', step_update: { conversation_id, step_type: 'tool', state: 'ACTIVE', tool_name,
+      tool_info: { name: tool_name } } })
+  }
   if (prompt.user === 'fail') Object.assign(result, { status: 'ERROR', error: 'quota secret-sentinel' })
   else if (prompt.user === 'tool') result.structured_output = { action: 'dsh_call', name: 'lookup', args: '{}', text: '' }
+  else if (prompt.user === 'bridge-write') result.structured_output = { action: 'dsh_tools', name: '', args: '', text: '' }
+  else if (prompt.source === 'DSH tool result' && prompt.name === '' && prompt.output.includes('"write"')) {
+    result.structured_output = { action: 'dsh_call', name: 'write', args: '{"text":"probe"}', text: '' }
+  }
   else if (prompt.user !== 'invalid') result.structured_output = {
     action: 'answer', name: '', args: '', text: prompt.success === false ? 'DENIED' : prompt.output || 'OK',
   }

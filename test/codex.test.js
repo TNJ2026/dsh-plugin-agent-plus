@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { toolGuard } from '../lib/cli-tools.js'
 import { openCodex } from '../lib/codex-adapter.js'
-import { codexProvider, startServer } from '../lib/codex-server.js'
+import { codexProvider, restrictedFeatures, startServer } from '../lib/codex-server.js'
 
 function setup(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'agent-plus-codex-'))
@@ -21,11 +21,13 @@ function setup(t) {
     rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   })
   const records = { threads: new Map(), catalog: new Map() }
+  const workingDirectories = new Map()
   const item = { id: crypto.randomUUID(), phase: 'ready', enabled: true }
   const managed = { toolDenied: (owner, name) => owner.deny?.includes(name), bySession: sid => ['primary', 'aux'].includes(sid) ? item : undefined, validReady: () => true }
-  async function boot(start = signal => startServer(signal, binary), toolLimits) {
+  async function boot(start = (signal, _, nativeAccess) => startServer(signal, binary, nativeAccess), toolLimits) {
     let adapter, fetch, release
     const ctx = {
+      get: name => name === 'workingDirectory' ? { get: session => workingDirectories.get(session.id) } : undefined,
       storageDomain: { open: spec => ({ close() {}, table: name => ({
         put(key, value) { records[name].set(key, spec.tables[name].valueSchema.parse(value)) },
         get: key => records[name].get(key),
@@ -65,12 +67,13 @@ function setup(t) {
       }
       return { step, end: () => bridge.endTurn(session) }
     }
-    return { run, connect, tools, close: async () => { release(); await bridge.close() } }
+    return { run, connect, tools, invalidateNativeAccess: bridge.invalidateNativeAccess,
+      close: async () => { release(); await bridge.close() } }
   }
-  return { boot, records, item, binary, frames }
+  return { boot, records, item, binary, frames, workingDirectories }
 }
 
-test('Codex uses private persistent threads, streams new text and rejects native approvals', async t => {
+test('Codex defaults to private read-only threads, disables native tools and rejects native approvals', async t => {
   const { boot, records, frames, item } = setup(t)
   let bridge = await boot()
   t.after(() => bridge.close())
@@ -93,20 +96,24 @@ test('Codex uses private persistent threads, streams new text and rejects native
   assert.equal(calls.filter(e => e.method === 'thread/start').length, 2)
   const resume = calls.find(e => e.method === 'thread/resume')
   assert.equal(resume.params.threadId, primary.threadId)
-  assert.equal(resume.params.config, undefined)
-  assert.ok(calls.filter(e => e.args).every(e => e.args.includes('sandbox_mode="danger-full-access"') && !e.args.some(arg => arg.startsWith('features.') || arg.startsWith('mcp_servers='))))
+  assert.ok(calls.filter(e => e.args).every(e => e.args.includes('sandbox_mode="read-only"') &&
+    e.args.includes('web_search="disabled"') && restrictedFeatures.every(name => e.args.includes('features.' + name + '=false'))))
   assert.match(resume.params.developerInstructions, /ROLE_MARKER/)
   for (const { params } of calls.filter(e => ['thread/start', 'thread/resume'].includes(e.method))) {
-    assert.equal(params.sandbox, 'danger-full-access')
+    assert.equal(params.sandbox, 'read-only')
     assert.equal(params.approvalPolicy, 'never')
+    assert.deepEqual(params.config.mcp_servers, { 'user.local': { enabled: false }, workspace: { enabled: false } })
+    assert.equal(params.config.web_search, 'disabled')
+    assert.ok(restrictedFeatures.every(name => params.config.features[name] === false))
     assert.match(params.developerInstructions, /DSH separately controls bridged tool permissions/)
-    assert.match(params.developerInstructions, /native tools for local work.*dsh_tools.*dsh_call/)
+    assert.match(params.developerInstructions, /Use dsh_tools and dsh_call for actions/)
     assert.match(params.developerInstructions, /Respect denials/)
   }
   const turns = calls.filter(e => e.method === 'turn/start')
   assert.deepEqual(turns.map(e => e.params.input[0].text), ['first', 'second', 'third'])
   assert.equal(turns[0].params.effort, 'high')
-  assert.deepEqual(turns[0].params.sandboxPolicy, { type: 'dangerFullAccess' })
+  assert.deepEqual(turns[0].params.sandboxPolicy, { type: 'readOnly', networkAccess: false })
+  assert.equal(calls.filter(e => e.method === 'mcpServerStatus/list').length, 3)
   assert.doesNotMatch(JSON.stringify(calls), /PRIVATE_HISTORY/)
   await assert.rejects(bridge.run('other', 'foreign'), /智能体会话/)
   await assert.rejects(bridge.run('primary', 'review', { purpose: 'summary' }), /智能体会话/)
@@ -135,20 +142,52 @@ test('Codex interrupts a pending turn and prevents concurrent writes to one conv
   await until(e => e.method === 'turn/interrupt' && e.params.turnId === 'turn-1')
 })
 
-test('Codex validates the requested full-access sandbox', async t => {
+test('Codex fails closed on mismatched sandbox, network, approval policy or MCP runtime status', async t => {
+  const { boot, item } = setup(t)
+  const first = await boot()
+  await first.connect()
+  await first.close()
+  for (const [nativeAccess, sandbox, approvalPolicy, mcp, error] of [
+    [undefined, { type: 'dangerFullAccess' }, 'never', null, /权限配置校验/],
+    ['restricted', { type: 'readOnly', networkAccess: true }, 'never', null, /权限配置校验/],
+    ['restricted', { type: 'readOnly', networkAccess: false }, 'on-request', null, /权限配置校验/],
+    ['restricted', { type: 'readOnly', networkAccess: false }, 'never', { data: [{ runtimeStatus: 'connected' }] }, /MCP 服务/],
+    ['restricted', { type: 'readOnly', networkAccess: false }, 'never', { nextCursor: 'more', data: [] }, /MCP 服务/],
+    ['full', { type: 'readOnly', networkAccess: false }, 'never', null, /权限配置校验/],
+  ]) {
+    item.nativeAccess = nativeAccess
+    const bridge = await boot(() => ({
+      initialize() {}, close() {},
+      call(method) {
+        if (method === 'config/read') return { config: { web_search: 'disabled' } }
+        if (method === 'thread/start') return { thread: { id: 'id' }, sandbox, modelProvider: 'openai', approvalPolicy }
+        if (method === 'experimentalFeature/list') return { data: [{ name: 'shell_tool', enabled: false }] }
+        if (method === 'mcpServerStatus/list') return mcp
+        assert.fail(method)
+      },
+    }))
+    await assert.rejects(bridge.run('primary', 'secret'), error)
+    await bridge.close()
+  }
+})
+
+test('Codex fails closed when inherited config leaves native web search or a native feature enabled', async t => {
   const { boot } = setup(t)
   const first = await boot()
   await first.connect()
   await first.close()
-  for (const type of ['workspaceWrite', 'readOnly']) {
+  for (const web of ['live', 'disabled']) {
     const bridge = await boot(() => ({
       initialize() {}, close() {},
       call(method) {
-        if (method === 'thread/start') return { thread: { id: 'id' }, sandbox: { type, networkAccess: false }, modelProvider: 'openai', approvalPolicy: 'never' }
+        if (method === 'config/read') return { config: { web_search: web } }
+        if (method === 'thread/start') return { thread: { id: 'id' }, sandbox: { type: 'readOnly', networkAccess: false },
+          modelProvider: 'openai', approvalPolicy: 'never' }
+        if (method === 'experimentalFeature/list') return { data: [{ name: 'shell_tool', enabled: true }] }
         assert.fail(method)
       },
     }))
-    await assert.rejects(bridge.run('primary', 'secret'), /全权限配置/)
+    await assert.rejects(bridge.run('primary', 'secret'), web === 'live' ? /网页搜索/ : /原生工具功能/)
     await bridge.close()
   }
 })
@@ -243,22 +282,64 @@ test('missing results, cancellation and early turn end release suspended Codex c
   assert.equal(frames().filter(e => e.method === 'turn/interrupt').length, 3)
 })
 
-test('legacy Codex threads keep history and use native tools without acquiring the DSH bridge', async t => {
-  const { boot, records, frames } = setup(t)
+test('legacy Codex dynamic=false threads with deny rules are rebuilt restricted with DSH bridge writes', async t => {
+  const { boot, records, frames, item } = setup(t)
+  item.deny = ['mcp:*']
   const bridge = await boot()
   t.after(() => bridge.close())
   await bridge.connect()
   await bridge.run('primary', 'first')
   const binding = records.threads.get('primary')
-  delete binding.dynamic
-  await bridge.run('primary', 'next')
-  const resume = frames().find(e => e.method === 'thread/resume')
-  assert.equal(resume.params.threadId, binding.threadId)
-  assert.equal(resume.params.dynamicTools, undefined)
-  assert.match(resume.params.developerInstructions, /native tools for local work/)
-  assert.doesNotMatch(resume.params.developerInstructions, /dsh_call/)
+  binding.dynamic = false
+  delete binding.nativeAccess
   const { step } = await bridge.tools()
-  await assert.rejects(step(), /线程不支持工具/)
+  const events = await step()
+  const edit = events.at(-2).block
+  assert.equal(edit.name, 'write')
+  const next = await step({ role: 'tool', toolCallId: edit.id, content: [{ type: 'text', text: 'approved DSH write' }] })
+  assert.equal(next.at(-2).block.name, 'read')
+  assert.ok(frames().some(frame => frame.result?.success && JSON.stringify(frame.result).includes('approved DSH write')))
+  assert.notEqual(records.threads.get('primary').threadId, binding.threadId)
+  assert.equal(records.threads.get('primary').nativeAccess, 'restricted')
+  assert.ok(!frames().some(frame => frame.method === 'thread/resume'))
+  const fresh = frames().filter(frame => frame.method === 'thread/start').at(-1)
+  assert.equal(fresh.params.sandbox, 'read-only')
+  assert.deepEqual(fresh.params.dynamicTools.map(t => t.name), ['dsh_tools', 'dsh_call'])
+})
+
+test('Codex explicit full access retains dynamic tools and revocation rebuilds primary and auxiliary worktree threads', async t => {
+  const { boot, records, frames, item, binary, workingDirectories } = setup(t)
+  const bridge = await boot()
+  t.after(() => bridge.close())
+  await bridge.connect()
+  const worktree = join(binary, '..', 'task-worktree')
+  workingDirectories.set('aux', worktree)
+  item.nativeAccess = 'full'
+  await bridge.run('aux', 'full auxiliary')
+  const signal = AbortSignal.timeout(5000)
+  const { step } = await bridge.tools(signal)
+  const block = (await step()).at(-2).block
+  assert.equal(block.name, 'write')
+  const primary = records.threads.get('primary')
+  const aux = records.threads.get('aux')
+  assert.equal(primary.nativeAccess, 'full')
+  const full = frames().filter(frame => frame.method === 'thread/start')
+  assert.ok(full.every(f => f.params.sandbox === 'danger-full-access' && f.params.config === undefined))
+  const fullArgs = frames().filter(frame => frame.args).at(-1).args
+  assert.ok(fullArgs.includes('sandbox_mode="danger-full-access"') && !fullArgs.some(arg => arg.startsWith('features.')))
+  assert.deepEqual(frames().filter(f => f.method === 'turn/start').at(-1).params.sandboxPolicy, { type: 'dangerFullAccess' })
+  assert.ok(!frames().some(f => f.method === 'mcpServerStatus/list'))
+  item.nativeAccess = 'restricted'
+  bridge.invalidateNativeAccess(item.id, item.nativeAccess)
+  await assert.rejects(step({ role: 'tool', toolCallId: block.id, content: [{ type: 'text', text: 'old result' }] }), /权限已变化/)
+  await bridge.run('primary', 'restricted primary')
+  await bridge.run('aux', 'restricted auxiliary')
+  assert.notEqual(records.threads.get('primary').threadId, primary.threadId)
+  assert.notEqual(records.threads.get('aux').threadId, aux.threadId)
+  assert.equal(records.threads.get('aux').cwd, worktree)
+  assert.ok(frames().some(f => f.method === 'thread/start' && f.params.cwd === worktree && f.params.sandbox === 'read-only'))
+  assert.ok(!frames().some(frame => frame.method === 'thread/resume'))
+  assert.doesNotMatch(JSON.stringify(frames()), /old result/)
 })
 
 test('switching Codex agents in one visible chat keeps thread ownership across restart', async t => {

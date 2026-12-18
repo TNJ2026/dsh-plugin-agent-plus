@@ -17,9 +17,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { model: 'codex-test', displayName: 'Codex Test', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
     { model: 'hidden', hidden: true },
   ] })
+  if (method === 'config/read') return reply({ config: { web_search: 'disabled', mcp_servers: { 'user.local': {}, workspace: {} } } })
   if (method === 'thread/start' || method === 'thread/resume') {
-    return reply({ thread: { id: params.threadId || randomUUID() }, modelProvider: 'openai', approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } })
+    const sandbox = params.sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false }
+    return reply({ thread: { id: params.threadId || randomUUID() }, modelProvider: 'openai', approvalPolicy: 'never', sandbox })
   }
+  if (method === 'mcpServerStatus/list') return reply({ data: [{ runtimeStatus: 'disabled' }] })
+  if (method === 'experimentalFeature/list') return reply({ data: [{ name: 'shell_tool', enabled: false }] })
   if (method === 'turn/start') {
     const ids = { threadId: params.threadId, turnId: 'turn-1', itemId: 'answer' }
     const notify = (method, fields) => write({ method, params: { ...ids, ...fields } })

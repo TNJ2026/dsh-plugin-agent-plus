@@ -355,7 +355,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (change.action === 'statuses') return Response.json({ one: { children: 2 } })
     if (change.action === 'directory') return Response.json({ items: [{ ...item, primary: 'fixed', auxiliary: ['aux'] }] })
     calls.push(change)
-    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model })
+    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model, nativeAccess: change.nativeAccess })
     return Response.json(item)
   }
   new Function('window', 'document', 'fetch', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(window, document, fetch)
@@ -552,8 +552,29 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await click('保存')
   assert.equal(calls.findLast(entry => entry.action === 'edit').model, null)
   assert.equal(calls.findLast(entry => entry.action === 'edit').resetModel, true)
+  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
+  await click('工具设置')
+  const nativeAccess = () => [...mount.querySelectorAll('label')].find(label => label.textContent === '允许 CLI 原生全权限').control
+  assert.equal(nativeAccess().checked, false)
+  await React.act(async () => nativeAccess().click())
+  let confirmed = false
+  window.confirm = message => {
+    assert.match(message, /原生全权限.*DSH 工具开关和桥接审批/)
+    return confirmed
+  }
+  const beforeConfirm = calls.filter(entry => entry.action === 'edit').length
+  await click('保存')
+  assert.equal(calls.filter(entry => entry.action === 'edit').length, beforeConfirm)
+  confirmed = true
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'full')
+  assert.equal(nativeAccess().checked, true)
+  await React.act(async () => nativeAccess().click())
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
   await click('关闭面板')
   await click('新建智能体')
+  assert.equal(nativeAccess().checked, false)
   assert.equal(mount.querySelector('.ag-form textarea').labels[0].firstChild.textContent, '描述')
   assert.equal(mount.querySelector('.ag-form input').value, '')
   assert.equal(mount.querySelector('button[type=submit]').disabled, true)

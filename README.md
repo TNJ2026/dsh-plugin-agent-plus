@@ -139,9 +139,11 @@ Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore o
 | Tool settings (工具设置) | Restrict tools, skill calls and MCP services. Open the primary session to discover additional tools. |
 | Memory (记忆) | Manage global and workspace entries for this agent. |
 
-A duplicate inherits configuration only. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
+A duplicate inherits configuration and starts with restricted CLI native access. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
 
-Tool restrictions apply to the agent’s primary and task sessions and its subagents. DSH permissions still apply. Skill controls govern the `skill` tool. A terminal may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
+DSH tool restrictions apply to the agent’s primary and task conversations and its subagents. Skill controls govern the `skill` tool. DSH session access modes, approvals, `deny` and `mcp:*` apply to DSH tool calls, including bridged calls. A terminal available through DSH may still access files when individual file tools are disabled. Use host sandboxing for file isolation.
+
+Codex, Claude Code and Antigravity default to `restricted` native access for new and existing agents. To grant `full` access to one agent, open its settings, select **允许 CLI 原生全权限**, save and confirm. Full CLI tools can use the local CLI configuration and act beyond DSH tool switches or bridge approvals. The agent’s policy also applies to task and delegation conversations, worktrees and subagents. It is read again for each request. Changing the policy starts a new CLI thread on the next request while keeping the visible DSH conversation. Actions already taken by the CLI still stand.
 
 The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
 
@@ -159,13 +161,13 @@ The **Reasoning effort** (推理等级) menu appears for models that support it.
 
 Agent Plus launches a local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Each managed conversation gets its own Codex thread with history stored locally by Codex. The plugin sends new text and applicable role, user and memory instructions. Codex may also load workspace instructions. Earlier DSH messages and open Codex Desktop threads are not imported.
 
-Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具设置** determine availability. Bridged calls are subject to the session access mode and DSH approvals. Codex starts with `danger-full-access` and approval policy `never`; native tools use the local CLI configuration, including file and shell operations. DSH tool switches and access modes apply to bridged calls.
+Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具设置** determine availability. Bridged calls are subject to the session access mode and DSH approvals. Restricted Codex uses a read-only sandbox with network access disabled, disables native shell and other tool features, and verifies the effective sandbox and feature settings, and checks that inherited MCP servers are disabled before sending a turn. Full access uses `danger-full-access` and approval policy `never`, with native tools and local CLI configuration. Both modes retain the DSH dynamic tool bridge.
 
 Agent Plus counts CLI tool requests per turn for Codex, Claude Code and Antigravity. In the plugin configuration, `cliMaxToolCalls` limits execution requests and `cliMaxToolQueries` separately limits catalog and schema queries. Each defaults to 1,024 and accepts integers from 1 to 65,536. Rejected requests count toward their respective limits. A new turn resets both counters.
 
 Review your permissions before use. Tool descriptions, input schemas and text results, including file contents, command output and errors, may be sent to Codex. Attachments and image results are unsupported.
 
-Codex threads created with 0.23.0 retain their history and can use native tools. To use the DSH tool bridge, select the agent in a new regular conversation.
+On the first request for a legacy CLI thread without a recorded policy, Agent Plus starts a new thread with the agent’s saved policy. Codex threads predating dynamic tools also start fresh, with the DSH bridge available. Earlier messages remain visible in DSH.
 
 ### Claude Code
 
@@ -175,7 +177,7 @@ Codex threads created with 0.23.0 retain their history and can use native tools.
 
 Choose **Default** to use the model configured in your CLI. Aliases such as `opus` can resolve to a different model. If your provider rejects an alias, select a supported full model ID.
 
-The plugin uses Claude Code’s streaming interface (tested with 2.1.341), starts with `--dangerously-skip-permissions` in the session workspace, enables native tools and exposes DSH tools through a private MCP bridge. DSH checks permissions and handles approvals for bridged calls. New text, role instructions, enabled personal context, workspace path, tool schemas and text results may reach the provider configured in Claude Code. Attachments are unsupported.
+The plugin uses Claude Code’s streaming interface (tested with 2.1.341) and exposes DSH tools through a private MCP bridge. Restricted mode uses `--safe-mode`, `--strict-mcp-config`, `--tools ""` and `dontAsk` with a DSH-only tool allowlist. Full access uses `--dangerously-skip-permissions` in the session workspace and enables native tools. DSH checks permissions and handles approvals for bridged calls. New text, role instructions, enabled personal context, workspace path, tool schemas and text results may reach the provider configured in Claude Code. Attachments are unsupported.
 
 ### Antigravity CLI (agy)
 
@@ -183,9 +185,11 @@ The plugin uses Claude Code’s streaming interface (tested with 2.1.341), start
 2. Open **智能体 → 基本信息 → 模型设置 → Antigravity → 连接 Antigravity**. Select the model with the desired effort level, then save. The plugin passes the exact CLI model ID.
 3. Select the agent in the current chat. Replies use your Antigravity quota. The answer appears once the structured result is complete.
 
-Starting in 0.31.0, Agent Plus writes the role prompt to a private, temporary [custom agent](https://antigravity.google/blog/introducing-custom-agents/) file and selects it with `agy --agent`. Memory and user context travel with each request. The first message after upgrading or changing the role starts a new Antigravity thread. The DSH conversation stays visible, but earlier messages are not copied to the new CLI thread. Changes to memory alone keep the current thread.
+Starting in 0.31.0, Agent Plus writes the role prompt to a private, temporary [custom agent](https://antigravity.google/blog/introducing-custom-agents/) file and selects it with `agy --agent`. Memory and user context travel with each request. The first message after changing the role or native access policy starts a new Antigravity thread. The DSH conversation stays visible, but earlier messages are not copied to the new CLI thread. Changes to memory alone keep the current thread.
 
-Agent Plus validates one complete JSON response before acting. Invalid or mixed responses stop the turn without executing the proposed tool. Agent Plus uses [headless mode](https://antigravity.google/docs/cli/headless/) in the session workspace with `--dangerously-skip-permissions`, loading the custom agent file from a private temporary directory. Native tools use the local CLI configuration. Structured DSH requests go through the DSH tool runner and its approval checks. The agent’s instructions, enabled context, workspace path, new text and tool results are sent to Antigravity and can be saved in its local history. The CLI runs with your local account and customizations. Tested with `agy 1.5.30`.
+Agent Plus validates one complete JSON response before acting. Structured DSH requests go through the DSH tool runner and its approval checks. Agent instructions, enabled context, workspace paths, new messages and tool results are sent to Antigravity and can be saved in its local history. The CLI uses your local account.
+
+Restricted mode runs in a private temporary directory in [headless mode](https://antigravity.google/docs/cli/headless/) with `--sandbox` and `--disable-slash-commands`. The generated custom agent selects only `finish` in its tool allowlist, turns off automatic command execution and disables MCP and customization inheritance. Session settings use `strict` and wildcard deny rules for native file access, commands, URL access and MCP. The adapter checks the effective permission mode, directory, agent, model and conversation before sending text. Antigravity 1.5.32 reports a CLI-wide tool catalog in `init.tools`. The adapter stops the request if the stream reports a native subagent invocation or any native tool use other than `finish`. This cannot undo actions already taken. File edits can still be requested through the DSH bridge. Full access runs in the session workspace with `--dangerously-skip-permissions` and uses the local CLI configuration.
 
 ### Conversations and memory
 
@@ -205,7 +209,7 @@ Codex, Claude Code and Antigravity models are listed only in agent settings. The
 
 In a regular conversation, open the model picker and select an agent under **我的智能体** (My agents). The agent runs directly in the current conversation. The selected model, reasoning effort, role, memory and tool restrictions apply while that agent is selected. Switch back to a regular model to stop using the agent.
 
-Files, commands, available tools and approvals use the **current conversation’s workspace, preset and access mode**. Selecting an agent keeps the current directory. Existing primary and task conversations remain available.
+DSH tools and approvals use the **current conversation’s workspace, preset and access mode**. CLI-native tools use the selected agent’s native access policy. Selecting an agent keeps the current directory. Existing primary and task conversations remain available.
 
 Native models can see the current conversation history, including earlier replies from other agents. The plugin adds the selected agent’s role and memory only to its own model requests. Codex, Claude Code and Antigravity each use separate local threads per conversation and agent, accept text only and do not import prior DSH messages or threads from older task conversations.
 

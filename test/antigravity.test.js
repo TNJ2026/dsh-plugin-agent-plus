@@ -17,6 +17,8 @@ async function setup(t) {
     else process.env.DSH_AGY_BIN = old
     delete process.env.AGY_TEST_WRONG_AGENT
     delete process.env.AGY_TEST_MISMATCH
+    delete process.env.AGY_TEST_WRONG_MODE
+    delete process.env.AGY_TEST_WRONG_CWD
     rmSync(cwd, { recursive: true, force: true })
   })
   const frames = () => readFileSync(binary + '.log', 'utf8').trim().split('\n').map(JSON.parse)
@@ -51,12 +53,12 @@ async function setup(t) {
     const messages = [{ role: 'user', id: text, content: [{ type: 'text', text }] }]
     bridge.capture(signal, session, item, result ? [] : messages, item.context ?? 'DYNAMIC_MEMORY', item.prompt ?? 'PRIVATE_ROLE')
     return Array.fromAsync(call.stream({ model: 'gemini-low', sessionId: session.id, signal,
-      tools: [{ name: 'lookup' }], messages: result ? [...messages, result] : messages }))
+      tools: [{ name: 'lookup' }, { name: 'write' }], messages: result ? [...messages, result] : messages }))
   }
   return { run, frames, item, records, cwd, session, setChildOwner: value => { childOwner = value } }
 }
 
-test('agy binds only verified conversations, preserves model variants and isolates agents', async t => {
+test('agy defaults to a private sandbox with denied tools and binds only verified conversations', async t => {
   const { run, frames, records, item, cwd } = await setup(t)
   await assert.rejects(run('fail'), err => /额度/.test(err.message) && !/secret-sentinel/.test(err.message))
   await assert.rejects(run('invalid'), /结构化/)
@@ -66,21 +68,28 @@ test('agy binds only verified conversations, preserves model variants and isolat
   const { threadId } = [...records.threads.values()][0]
   await run('again')
   const { args, cwd: dir } = frames().filter(f => f.args).at(-1)
-  assert.equal(dir, realpathSync(cwd))
+  assert.notEqual(dir, realpathSync(cwd))
   assert.equal(args[args.indexOf('--conversation') + 1], threadId)
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-low')
-  assert.ok(args.includes('--dangerously-skip-permissions'))
-  assert.ok(!args.includes('--sandbox') && !args.includes('--settings'))
-  assert.notEqual(args[args.indexOf('--add-dir') + 1], cwd)
+  assert.ok(!args.includes('--dangerously-skip-permissions') && !args.includes('--add-dir'))
+  assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'))
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1])
+  assert.equal(settings.toolPermission, 'strict')
+  assert.equal(settings.agentMode, '')
+  assert.deepEqual(settings.permissions.allow, [])
+  assert.deepEqual(settings.permissions.ask, [])
+  for (const tool of ['read_file', 'write_file', 'command', 'read_url', 'execute_url', 'mcp']) {
+    assert.ok(settings.permissions.deny.includes(tool + '(*)'))
+  }
   assert.doesNotMatch(args.join(' '), /PRIVATE_ROLE/)
-  assert.equal(args[args.indexOf('--agent') + 1], 'dsh-' + item.id)
+  assert.match(args[args.indexOf('--agent') + 1], /^dsh-[0-9a-f-]{36}$/)
+  assert.notEqual(args[args.indexOf('--agent') + 1], 'dsh-' + item.id)
   assert.ok(!args.includes('--json-schema'))
   const file = frames().filter(f => f.args).at(-1)
   assert.equal(file.mode, 0o600)
   assert.match(file.role, /mainAgent: true[\s\S]*PRIVATE_ROLE/)
-  assert.match(file.role, /Use your native tools and subagents for local work/)
-  assert.match(file.role, /commandExecutionPolicy: eager/)
-  assert.match(file.role, /tools: \[read_file, write_file, edit_file, run_command/)
+  assert.match(file.role, /Use the DSH bridge for actions/)
+  assert.match(file.role, /inheritMcp: false\ninheritCustomizations: false\ncommandExecutionPolicy: "off"\ntools: \[finish\]/)
   assert.doesNotMatch(file.role, /DYNAMIC_MEMORY/)
   assert.doesNotMatch(frames().at(-1).content, /PRIVATE_ROLE/)
   assert.match(frames().at(-1).content, /DYNAMIC_MEMORY/)
@@ -90,6 +99,66 @@ test('agy binds only verified conversations, preserves model variants and isolat
   item.id = crypto.randomUUID()
   await run('other')
   assert.equal(records.threads.size, 2)
+})
+
+test('agy rejects a restricted init reporting full permission or a different working directory before sending text', async t => {
+  const { run, frames, records } = await setup(t)
+  process.env.AGY_TEST_WRONG_MODE = '1'
+  await assert.rejects(run('do not send this'), /权限校验失败/)
+  delete process.env.AGY_TEST_WRONG_MODE
+  process.env.AGY_TEST_WRONG_CWD = '1'
+  await assert.rejects(run('do not send this'), /权限校验失败/)
+  assert.doesNotMatch(JSON.stringify(frames()), /do not send this/)
+  assert.equal(records.threads.size, 0)
+})
+
+test('agy accepts the CLI tool catalog, bridges a DSH write and stops on native tool events in restricted mode', async t => {
+  const { run, records } = await setup(t)
+  await assert.rejects(run('unexpected-native-tool'), /未授权的原生工具/)
+  assert.equal(records.threads.size, 0)
+  assert.equal((await run('finish')).at(-2).block.text, 'OK')
+  const signal = AbortSignal.timeout(5000)
+  const write = (await run('bridge-write', signal)).at(-2).block
+  assert.equal(write.name, 'write')
+  assert.deepEqual(JSON.parse(write.arguments), { text: 'probe' })
+  const events = await run('bridge-write', signal, { role: 'tool', toolCallId: write.id,
+    content: [{ type: 'text', text: 'DSH wrote the file' }] })
+  assert.equal(events.at(-2).block.text, 'DSH wrote the file')
+})
+
+test('agy stops native subagent steps after revocation without binding the rejected thread', async t => {
+  const { run, item, records } = await setup(t)
+  await assert.rejects(run('native-child'), /未授权的原生工具/)
+  assert.equal(records.threads.size, 0)
+  item.nativeAccess = 'full'
+  assert.equal((await run('native-child')).at(-2).block.text, 'OK')
+  const previous = [...records.threads.values()][0]
+  item.nativeAccess = 'restricted'
+  await assert.rejects(run('native-child'), /未授权的原生工具/)
+  assert.equal([...records.threads.values()][0], previous)
+  await run('finish')
+  assert.notEqual([...records.threads.values()][0].threadId, previous.threadId)
+})
+
+test('agy full access retains its native capabilities and bridge, then starts a sandboxed conversation after revocation', async t => {
+  const { run, item, frames, records, cwd } = await setup(t)
+  item.nativeAccess = 'full'
+  const signal = AbortSignal.timeout(5000)
+  const block = (await run('tool', signal)).at(-2).block
+  assert.equal(block.name, 'lookup')
+  const old = [...records.threads.values()][0]
+  const full = frames().filter(f => f.args).at(-1)
+  assert.equal(full.cwd, realpathSync(cwd))
+  assert.ok(full.args.includes('--dangerously-skip-permissions') && !full.args.includes('--sandbox'))
+  assert.match(full.role, /commandExecutionPolicy: eager\ninheritMcp: true\ninheritCustomizations: true/)
+  item.nativeAccess = 'restricted'
+  // The adapter also checks the live owner when a bridge result arrives, independently of the settings notification.
+  await assert.rejects(run('tool', signal, { role: 'tool', toolCallId: block.id, content: [{ type: 'text', text: 'old result' }] }), /权限已变化/)
+  await run('restricted next')
+  assert.notEqual([...records.threads.values()][0].threadId, old.threadId)
+  const restricted = frames().filter(f => f.args).at(-1)
+  assert.ok(restricted.args.includes('--sandbox') && !restricted.args.includes('--conversation'))
+  assert.doesNotMatch(JSON.stringify(frames()), /old result/)
 })
 
 test('agy returns approved tool results, enforces DSH denial and supports cancellation', async t => {
@@ -159,6 +228,7 @@ test('a child cannot borrow a parent thread or fall back to the ordinary model p
   await run('resume')
   const args = frames().filter(f => f.args).at(-1).args
   assert.equal(args[args.indexOf('--conversation') + 1], child)
+  assert.ok(args.includes('--sandbox') && !args.includes('--dangerously-skip-permissions'))
   setChildOwner(undefined)
   await assert.rejects(run('revoked'), /已启用/)
   assert.doesNotMatch(JSON.stringify(frames()), /unbound|revoked/)

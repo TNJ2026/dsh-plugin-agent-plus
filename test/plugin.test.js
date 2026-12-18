@@ -364,6 +364,27 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const create = name => request({ action: 'create', name, role: name + '角色', model: null })
   const left = await create('A')
   const right = await create('B')
+  await t.test('managed agent API validates and persists native access with a restricted default for legacy records and copies', async () => {
+    assert.equal(left.nativeAccess, 'restricted')
+    assert.equal((await request({ action: 'detail', id: chat.id })).nativeAccess, 'restricted')
+    const editable = { name: 'Native policy', role: '', model: null }
+    for (const nativeAccess of [null, true, 'danger-full-access']) {
+      assert.equal((await host.request('agents', { action: 'create', ...editable, nativeAccess })).status, 400)
+    }
+    const full = await request({ action: 'create', ...editable, nativeAccess: 'full' })
+    assert.equal(full.nativeAccess, 'full')
+    const edit = { action: 'edit', ...editable, id: full.id, version: full.version, enabled: true }
+    assert.equal((await host.request('agents', { ...edit, nativeAccess: 'always-proceed' })).status, 400)
+    assert.equal((await request({ action: 'detail', id: full.id })).nativeAccess, 'full')
+    assert.equal((await request({ action: 'copy', id: full.id, version: full.version })).nativeAccess, 'restricted')
+    const saved = await request(edit)
+    assert.equal(saved.nativeAccess, 'full', 'an older API client can edit other fields')
+    const restricted = await request({ ...edit, version: saved.version, nativeAccess: 'restricted', deny: ['mcp:*'] })
+    assert.equal(restricted.nativeAccess, 'restricted')
+    assert.deepEqual(restricted.deny, ['mcp:*'])
+    const { items } = await (await host.request('agents')).json()
+    assert.equal(items.find(agent => agent.id === full.id).nativeAccess, 'restricted')
+  })
   const open = item => request({ action: 'open', id: item.id })
   const [a, reopened] = await Promise.all([open(left), open(left)])
   assert.equal(a.sessionId, reopened.sessionId)
