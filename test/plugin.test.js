@@ -401,6 +401,30 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.deepEqual((await host.runTool(session('ordinary', personalPreset, '', directory), 'memory_search', query)).results, [])
   assert.match(host.assemble(agentA, new AbortController().signal), /A角色[\s\S]*codeword-741/)
   assert.doesNotMatch(host.assemble(agentB, new AbortController().signal), /A角色|codeword-741/)
+  const readAgentText = async () => {
+    const response = await host.request('library', { action: 'agentText', agentId: left.id })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const textBefore = await readAgentText()
+  assert.match(textBefore.text, /codeword-741/)
+  const edited = await host.request('library', { action: 'saveAgentText', agentId: left.id,
+    revision: textBefore.revision, text: textBefore.text + '\n§\n用户手动填写约定' })
+  assert.equal(edited.status, 200)
+  const savedText = await edited.json()
+  const addedByAgent = await host.propose(agentA.session, '智能体新增约定')
+  assert.equal(addedByAgent.pending, true)
+  assert.equal((await host.request('approvals', { id: addedByAgent.approvalId, decision: 'approve' })).status, 200)
+  const replacedByAgent = await host.runTool(agentA.session, 'memory', { action: 'replace', target: 'memory',
+    old_text: '用户手动填写约定', content: '智能体更新手动约定' })
+  assert.equal(replacedByAgent.pending, true)
+  assert.equal((await host.request('approvals', { id: replacedByAgent.approvalId, decision: 'approve' })).status, 200)
+  const afterAgentEdit = await readAgentText()
+  assert.match(afterAgentEdit.text, /智能体更新手动约定[\s\S]*智能体新增约定/)
+  assert.doesNotMatch(afterAgentEdit.text, /用户手动填写约定/)
+  assert.equal((await host.request('library', { action: 'saveAgentText', agentId: left.id,
+    revision: savedText.revision, text: '过期草稿' })).status, 409)
+  assert.equal((await (await host.request('library', { action: 'agentText', agentId: right.id })).json()).text, '')
   const stale = new AbortController().signal
   host.assemble(agentA, stale)
   const before = agentA.model.current()
@@ -816,7 +840,10 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
 test('memory library isolates workspaces, rejects stale writes and restores prior content', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'memory-library-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const host = await mount(t, [], { workspaceRegistry: { list: () => [{ id: 'w', path: dir }] } })
+  const workspace = Object.create({ get id() { return 'w' }, get path() { return dir } })
+  const agent = { id: randomUUID(), name: 'Memory agent', role: '', model: null, enabled: true, version: 1,
+    memoryGeneration: 0, refresh: 0, drafts: {} }
+  const host = await mount(t, [], { workspaceRegistry: { list: () => [workspace] }, legacyAgents: [agent] })
   const call = async (op, status = 200) => {
     const response = await host.request('library', op)
     const body = await response.json()
@@ -824,6 +851,36 @@ test('memory library isolates workspaces, rejects stale writes and restores prio
     return body
   }
   const initial = await call({ action: 'list' })
+  assert.deepEqual(initial.workspaces, [{ id: 'w', title: dir, path: dir }])
+  const agentMemory = await call({ action: 'list', agentId: agent.id })
+  assert.deepEqual(agentMemory.workspaces, initial.workspaces)
+  const agentWorkspaceMemory = await call({ action: 'list', agentId: agent.id, workspaceId: 'w' })
+  assert.deepEqual(agentWorkspaceMemory.records, [])
+  const initialAgentText = await call({ action: 'agentText', agentId: agent.id })
+  assert.equal(initialAgentText.text, '')
+  const seededAgent = await call({ action: 'save', agentId: agent.id, revision: initialAgentText.revision, ids: [],
+    entry: { content: '按需条目', onDemand: true, importance: 3, appliesWhen: '相关请求' } })
+  const demandRecord = seededAgent.records[0]
+  const textEdited = await call({ action: 'saveAgentText', agentId: agent.id, revision: seededAgent.revision,
+    text: '按需条目已编辑\n§\n用户常驻记忆' })
+  assert.equal(textEdited.text, '按需条目已编辑\n§\n用户常驻记忆')
+  assert.equal(textEdited.used, Array.from('用户常驻记忆').length)
+  const afterTextEdit = await call({ action: 'list', agentId: agent.id })
+  assert.equal(afterTextEdit.records[0].id, demandRecord.id)
+  assert.equal(afterTextEdit.records[0].onDemand, true)
+  assert.equal(afterTextEdit.records[0].importance, 3)
+  assert.equal(afterTextEdit.records[0].appliesWhen, '相关请求')
+  assert.equal(afterTextEdit.records[1].onDemand, false)
+  const same = await call({ action: 'saveAgentText', agentId: agent.id, revision: textEdited.revision, text: textEdited.text })
+  assert.deepEqual(same, textEdited)
+  await call({ action: 'saveAgentText', agentId: agent.id, revision: seededAgent.revision, text: '过期文本' }, 409)
+  await call({ action: 'saveAgentText', agentId: agent.id, revision: textEdited.revision, workspaceId: 'w', text: '' }, 400)
+  await call({ action: 'saveAgentText', agentId: agent.id, revision: textEdited.revision, text: '<!-- dsh-memory-record:bad -->' }, 400)
+  await call({ action: 'saveAgentText', agentId: agent.id, revision: textEdited.revision, text: '按需条目已编辑\n§\n' + 'a'.repeat(2201) }, 400)
+  const cleared = await call({ action: 'saveAgentText', agentId: agent.id, revision: textEdited.revision, text: '' })
+  assert.equal(cleared.text, '')
+  assert.deepEqual((await call({ action: 'list', agentId: agent.id, workspaceId: 'w' })).records, [])
+  assert.equal((await call({ action: 'list' })).revision, initial.revision)
   const add = { action: 'save', revision: initial.revision, ids: [], entry: { content: 'alpha', importance: 3, expires: '2027-01-01' } }
   const added = await call(add)
   const record = added.records.at(-1)

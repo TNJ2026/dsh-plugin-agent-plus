@@ -120,6 +120,196 @@ test('a managed agent without a workspace runs tasks in their selected workspace
   assert.deepEqual(opened, ['one', 'two'])
 })
 
+test('reusing a managed conversation serializes runs and stopping preserves the existing session', async t => {
+  const h = await setup(t, { kanbanMaxRunsPerAgent: 2 })
+  const sessionId = 'session-a'
+  const ws = { id: 'w', path: '/project', sessionIds: [sessionId] }
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.registry.list = () => [ws]
+  h.openSession(sessionId, { cwd: ws.path })
+  const agent = h.live.get(sessionId)
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  h.services.sessionController.list = async () => ({ items: [{ sessionId, cwd: ws.path, projections: { values: { title: 'Existing chat' } } }] })
+  h.services.sessionController.cancel = async ({ sessionId: id }) => h.live.get(id).end('interrupted')
+  h.agents.openAuxiliary = () => assert.fail('existing task must not create another session')
+  const options = await h.request({ action: 'executionSessions', workspaceId: ws.id, assigneeId: agentA })
+  assert.equal(options.body[0].title, 'Existing chat')
+  assert.equal((await h.request({ action: 'executionSessions', workspaceId: ws.id, assigneeId: agentB })).body.length, 0)
+  assert.match((await h.write('create', { title: 'wrong owner', assigneeId: agentB, workspaceId: ws.id, executionSessionId: sessionId })).error, /负责人/)
+  assert.match((await h.write('create', { title: 'worktree', assigneeId: agentA, workspaceId: ws.id, executionSessionId: sessionId, worktree: true })).error, /worktree|工作树/)
+  const create = title => h.write('create', { title, assigneeId: agentA, workspaceId: ws.id, executionSessionId: sessionId }).then(result => result.task.id)
+  const first = await create('First')
+  const second = await create('Second')
+  // Existing unrelated work must finish before the dispatcher can enqueue anything.
+  agent.start({ id: 'unrelated', source: { kind: 'user' }, content: [{ type: 'text', text: 'previous question' }] })
+  await h.auto(true)
+  await h.scan()
+  assert.equal(h.deliveries.length, 0)
+  agent.end()
+  await h.scan()
+  await h.running(first)
+  assert.equal(h.current(first).sessionId, sessionId)
+  assert.equal(h.current(first).reusedSession, true)
+  assert.equal(h.deliveries.length, 1)
+  assert.equal(h.task(second).currentRunId, null)
+  const completed = await h.call('kanban_complete', agent.session, { id: first, summary: 'done' }, 'first')
+  assert.equal(completed.task.status, 'done')
+  agent.end()
+  await until(() => !h.task(first).currentRunId)
+  await h.scan()
+  await h.running(second)
+  assert.equal(h.current(second).sessionId, sessionId)
+  assert.equal(h.deliveries.length, 2)
+  const secondRun = h.current(second).id
+  await h.write('stop', { id: second, runId: secondRun })
+  await until(() => !h.task(second).currentRunId)
+  const [run] = (await h.detail(second)).runs
+  assert.equal(run.cleanupConfirmed, true)
+  assert.equal(run.status, 'interrupted')
+  assert.equal(h.task(second).pendingVerificationRunId, null)
+  assert.deepEqual(h.registry.archivedSessionIds, [])
+  assert.equal(h.live.get(sessionId), agent)
+})
+
+test('a prompt-created task chain resolves the first new conversation and reuses it in sequence', async t => {
+  const h = await setup(t, { kanbanMaxRunsPerAgent: 3 })
+  const ws = { id: 'w', path: '/project', sessionIds: ['session-a'] }
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.registry.list = () => [ws]
+  const open = h.agents.openAuxiliary
+  const opened = []
+  h.agents.openAuxiliary = async (...args) => {
+    const result = await open(...args)
+    ws.sessionIds.push(result.sessionId)
+    opened.push(result.sessionId)
+    return result
+  }
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  const planner = session('session-a')
+  const first = (await h.call('kanban_create', planner, { title: 'Plan', assignee: agentA, workspaceId: ws.id }, 'plan')).task.id
+  const next = async (title, source) => (await h.call('kanban_create', planner, {
+    title, assignee: agentA, workspaceId: ws.id, executionSourceTaskId: source,
+  }, title)).task.id
+  const second = await next('Implement', first)
+  const third = await next('Verify', second)
+  assert.equal(opened.length, 0)
+  assert.equal((await h.detail(second)).parents[0].id, first)
+  assert.equal((await h.detail(third)).parents[0].id, second)
+  assert.match((await h.write('update', { id: first, revision: h.task(first).revision, executionSourceTaskId: third })).error, /循环/)
+  assert.match((await h.write('create', { title: 'Wrong owner', assigneeId: agentB, workspaceId: ws.id, executionSourceTaskId: first })).error, /负责人/)
+  assert.match((await h.write('unlink', { parentId: first, childId: second, revision: h.task(second).revision })).error, /来源任务/)
+  await h.auto(true)
+  await h.running(first)
+  const sessionId = h.current(first).sessionId
+  const agent = h.live.get(sessionId)
+  for (const [index, id] of [first, second, third].entries()) {
+    await h.running(id)
+    assert.equal(h.current(id).sessionId, sessionId)
+    assert.equal(Boolean(h.current(id).reusedSession), index > 0)
+    assert.equal(h.deliveries.length, index + 1)
+    assert.equal((await h.call('kanban_complete', agent.session, { id, summary: 'done' }, id)).task.status, 'done')
+    if (index < 2) {
+      await h.scan()
+      assert.equal(h.deliveries.length, index + 1)
+    }
+    agent.end()
+    await until(() => !h.task(id).currentRunId)
+    await h.scan()
+  }
+  assert.deepEqual(opened, [sessionId])
+  assert.deepEqual(h.registry.archivedSessionIds, [])
+})
+
+test('a manually completed source with no execution session blocks the continuation', async t => {
+  const h = await setup(t)
+  const first = await h.create('Manual completion')
+  const second = (await h.write('create', { title: 'Continue', assigneeId: agentA, executionSourceTaskId: first })).task.id
+  await h.write('transition', { id: first, revision: h.task(first).revision, to: 'ready' })
+  await h.write('transition', { id: first, revision: h.task(first).revision, to: 'done', summary: 'done manually' })
+  assert.equal(h.task(first).status, 'done')
+  await h.auto(true)
+  await until(() => h.task(second).status === 'blocked')
+  assert.match((await h.detail(second)).comments.at(-1).body, /没有可复用/)
+  assert.equal(h.deliveries.length, 0)
+})
+
+test('stopping a queued run retracts only its own message from the existing conversation', async t => {
+  const h = await setup(t)
+  const sessionId = 'session-a'
+  const ws = { id: 'w', path: '/project', sessionIds: [sessionId] }
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.registry.list = () => [ws]
+  h.openSession(sessionId, { cwd: ws.path })
+  const agent = h.live.get(sessionId)
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  h.services.sessionController.prompt = async ({ requestId, content }) => {
+    agent.events.push({ type: 'agent/inbox/spliced', data: {
+      target: 'next-turn', start: 0, inserted: [{ id: 'queued-task', source: { kind: 'user', rpcId: requestId }, content }],
+    } })
+  }
+  h.services.sessionController.updateQueue = async input => {
+    assert.deepEqual(input, { sessionId, itemId: 'queued-task', action: { kind: 'remove' } })
+    agent.events.push({ type: 'agent/inbox/spliced', data: {
+      target: 'next-turn', start: 0, inserted: [], removedCount: 1, outcome: 'canceled',
+    } })
+  }
+  h.services.sessionController.cancel = () => assert.fail('must not cancel unrelated turns')
+  const { task } = await h.write('create', { title: 'Queued run', assigneeId: agentA, workspaceId: ws.id, executionSessionId: sessionId })
+  await h.auto(true)
+  await until(() => h.current(task.id)?.status === 'queued')
+  await h.write('stop', { id: task.id, runId: h.current(task.id).id })
+  await until(() => !h.task(task.id).currentRunId)
+  const [run] = (await h.detail(task.id)).runs
+  assert.equal(run.cleanupConfirmed, true)
+  assert.equal(run.status, 'interrupted')
+  assert.deepEqual(h.registry.archivedSessionIds, [])
+})
+
+test('an ordinary existing conversation can execute a default-agent task and return to normal chat', async t => {
+  const h = await setup(t)
+  const sessionId = 'ordinary-existing', ws = { id: 'project', path: '/project', sessionIds: [sessionId] }
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.registry.list = () => [ws]
+  h.openSession(sessionId, { cwd: ws.path })
+  h.services.sessionController.create = () => assert.fail('must reuse existing conversation')
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  const agent = h.live.get(sessionId)
+  const result = await h.write('create', { title: 'Use chat', assigneeId: 'default:project', executionSessionId: sessionId })
+  const id = result.task.id
+  await h.auto(true)
+  await h.running(id)
+  assert.equal(h.current(id).sessionId, sessionId)
+  assert.equal((await h.call('kanban_complete', agent.session, { id, summary: 'done' })).task.status, 'done')
+  agent.end()
+  await until(() => !h.task(id).currentRunId)
+  assert.ok((await h.call('kanban_list', agent.session, {})).tasks)
+  assert.deepEqual(await h.call('kanban_complete', agent.session, { id, summary: 'second' }), { unavailable: true })
+})
+
+test('ordinary chats using the selected managed agent are eligible for existing-session runs', async t => {
+  const h = await setup(t)
+  const sessionId = 'selected-agent-chat', ws = { id: 'w', path: '/project', sessionIds: [sessionId] }
+  h.registry.list = () => [ws]
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.openSession(sessionId, { cwd: ws.path })
+  const agent = h.live.get(sessionId)
+  agent.model = { current: () => ({ provider: 'agent-plus-agents', model: agentA }) }
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  h.services.sessionController.list = async () => ({ items: [{ sessionId, cwd: ws.path, projections: { values: { title: 'Agent chat' } } }] })
+  h.agents.openAuxiliary = () => assert.fail('must reuse original conversation')
+  const options = await h.request({ action: 'executionSessions', workspaceId: ws.id, assigneeId: agentA })
+  assert.equal(options.body[0].id, sessionId)
+  const result = await h.write('create', { title: 'Use selected agent', workspaceId: ws.id, assigneeId: agentA, executionSessionId: sessionId })
+  const id = result.task.id
+  await h.auto(true)
+  await h.running(id)
+  assert.equal(h.current(id).sessionId, sessionId)
+  assert.equal((await h.call('kanban_complete', agent.session, { id, summary: 'done' })).task.status, 'done')
+  agent.end()
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.agents.ownerOf(sessionId), undefined)
+})
+
 test('review stays bound to the run, waits for the tree and releases archived dependencies only after settlement', async t => {
   const h = await setup(t)
   const tree = Promise.withResolvers()

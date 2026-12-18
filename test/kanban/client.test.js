@@ -6,10 +6,10 @@ import * as React from 'react'
 import { agentB, mount } from './harness.js'
 
 test('settings reveal the board, and the board creates, completes and comments through the host route', async t => {
-  const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id }))
+  const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id, sessionIds: id === 'one' ? ['session-b'] : [] }))
   const host = await mount(t, { services: {
     workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
-    sessionController: { create() {}, resolveAgent() {} },
+    sessionController: { create() {}, resolveAgent() {}, list: async () => ({ items: [{ sessionId: 'session-b', cwd: '/one', projections: { values: { title: 'Existing B chat' } } }] }) },
   } })
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
@@ -102,12 +102,32 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('form [aria-label=负责智能体]', agentB)
   assert.ok(button('创建').disabled)
   await type('form [aria-label=执行工作区]', 'default:one')
+  assert.equal(dialog().querySelector('[aria-label=执行会话]').value, 'new')
+  await type('form [aria-label=执行会话]', 'existing')
+  await settle()
+  assert.ok(button('创建').disabled)
+  await type('form [aria-label=选择已有会话]', 'session-b')
   await React.act(async () => button('创建').click())
   await settle()
   assert.equal(dialog(), null)
+  assert.equal((await host.request()).body.tasks[0].workspaceId, 'one')
+  assert.equal((await host.request()).body.tasks[0].executionSessionId, 'session-b')
+  await React.act(async () => window.document.querySelector('.kb-card').click())
+  await settle()
+  assert.equal(window.document.querySelector('[aria-label=执行会话]').value, 'existing')
+  await type('[aria-label=执行会话]', 'new')
+  await React.act(async () => button('保存').click())
+  await settle()
+  assert.equal((await host.request()).body.tasks[0].executionSessionId, null)
+  await type('[aria-label=执行会话]', 'existing')
+  await settle()
+  await type('[aria-label=选择已有会话]', 'session-b')
+  await React.act(async () => button('保存').click())
+  await settle()
+  assert.equal((await host.request()).body.tasks[0].executionSessionId, 'session-b')
+  await React.act(async () => button('关闭').click())
   const card = window.document.querySelector('.kb-card')
   assert.match(card.textContent, /Write report.*B/)
-  assert.equal((await host.request()).body.tasks[0].workspaceId, 'one')
 
   const dragEvent = (type, element) => {
     const event = new window.Event(type, { bubbles: true, cancelable: true })
@@ -174,7 +194,7 @@ test('settings reveal the board, and the board creates, completes and comments t
   assert.equal(window.getComputedStyle(panel).overflow, 'hidden')
   assert.equal(window.getComputedStyle(body).overflow, 'auto')
   const detail = panel.textContent
-  assert.match(detail, /完成 · 修订 7/)
+  assert.match(detail, /完成 · 修订 9/)
   assert.match(detail, /Report sent/)
   assert.match(detail, /Thanks/)
   await React.act(async () => button('评论').click())
@@ -220,6 +240,34 @@ test('settings reveal the board, and the board creates, completes and comments t
   await React.act(async () => button('保存').click())
   await settle()
   assert.match(window.document.querySelector('.kb-card').textContent, /默认 Agent · one/)
+  await React.act(async () => button('关闭').click())
+  const researchBoardId = board.value
+  const source = (await host.request({ action: 'snapshot', boardId: researchBoardId })).body.tasks[0]
+  await React.act(async () => button('新建任务').click())
+  await type('form [aria-label=标题]', 'Continue research')
+  await type('form [aria-label=负责智能体]', 'default:')
+  await type('form [aria-label=执行工作区]', 'default:one')
+  await type('form [aria-label=执行会话]', 'source')
+  assert.ok(button('创建').disabled)
+  await type('form [aria-label=会话来源任务]', source.id)
+  assert.ok(dialog().querySelector('.kb-parents input').checked)
+  await React.act(async () => button('创建').click())
+  await settle()
+  const snapshot = (await host.request({ action: 'snapshot', boardId: researchBoardId })).body
+  const continuation = snapshot.tasks.find(row => row.title === 'Continue research')
+  assert.equal(continuation.executionSourceTaskId, source.id)
+  assert.ok(snapshot.links.some(link => link.parentId === source.id && link.childId === continuation.id))
+  const continuationCard = [...window.document.querySelectorAll('.kb-card')].find(card => card.textContent.includes('Continue research'))
+  assert.match(continuationCard.textContent, /复用会话 · Research task/)
+  await React.act(async () => continuationCard.click())
+  await settle()
+  assert.equal(window.document.querySelector('[aria-label=执行会话]').value, 'source')
+  assert.equal(window.document.querySelector('[aria-label=会话来源任务]').value, source.id)
+  await type('[aria-label=执行会话]', 'new')
+  await React.act(async () => button('保存').click())
+  await settle()
+  const edited = (await host.request({ action: 'detail', boardId: researchBoardId, id: continuation.id })).body
+  assert.equal(edited.task.executionSourceTaskId, null)
   await React.act(async () => button('关闭').click())
   host.agents.agents.get(agentB).enabled = false
   await type('[aria-label=切换看板]', 'default')

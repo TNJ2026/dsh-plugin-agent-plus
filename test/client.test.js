@@ -272,7 +272,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (url.endsWith('/library')) {
       const op = JSON.parse(options.body)
       calls.push(op)
-      return Response.json({ agents: [item], workspaces: [], proposals: [], records: op.entry ? [{ id: 'm', ...op.entry }] : [],
+      if (op.action === 'agentText') return Response.json({ text: '全局常驻条目\n§\n全局按需条目', revision: 'version', used: 7, limit: 2200 })
+      if (op.action === 'saveAgentText') return Response.json({ text: op.text, revision: 'updated', used: op.text.length, limit: 2200 })
+      return Response.json({ agents: [item], workspaces: catalog.workspaces, proposals: [], records: op.entry ? [{ id: 'm', ...op.entry }] : [],
         revision: 'version', history: [], used: 0, limit: 2200 })
     }
     if (url.endsWith('/delegation')) {
@@ -334,18 +336,74 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.match(mount.textContent, /没有匹配/)
   await fill('input[type=search]', '市场')
   await click('研究助手')
-  assert.deepEqual([...mount.querySelectorAll('.ag-footer button')].map(button => button.textContent), ['关闭', '保存'])
+  const header = mount.querySelector('.ag-panel .ag-bar')
+  assert.equal(header.querySelector('h3').textContent, '研究助手')
+  assert.equal(window.getComputedStyle(header.querySelector('h3')).fontSize, '16px')
+  assert.equal(header.querySelector('.ag-title-icon svg').getAttribute('width'), '16')
+  assert.equal(header.querySelector('.ag-title-icon svg').getAttribute('height'), '16')
+  assert.ok(header.querySelector('button[aria-label="关闭面板"]'))
+  const detailNavigation = mount.querySelector('.ag-detail-tabs')
+  const detailBody = mount.querySelector('.ag-panel .ag-body')
+  assert.equal(detailNavigation.nextElementSibling, detailBody)
+  assert.equal(detailNavigation.dataset.scrolled, 'false')
+  const navTabs = [...detailNavigation.querySelectorAll('[role=tab]')]
+  assert.equal(navTabs[0].getAttribute('aria-selected'), 'true')
+  assert.equal(detailBody.getAttribute('aria-labelledby'), navTabs[0].id)
+  await React.act(async () => navTabs[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+  assert.equal(navTabs[1].getAttribute('aria-selected'), 'true')
+  assert.equal(detailBody.getAttribute('aria-labelledby'), navTabs[1].id)
+  await React.act(async () => navTabs[1].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })))
+  assert.equal(navTabs[0].getAttribute('aria-selected'), 'true')
+  await React.act(async () => {
+    detailBody.scrollTop = 140
+    detailBody.dispatchEvent(new window.Event('scroll'))
+  })
+  assert.equal(detailNavigation.dataset.scrolled, 'true')
+  await React.act(async () => {
+    detailBody.scrollTop = 0
+    detailBody.dispatchEvent(new window.Event('scroll'))
+  })
+  assert.equal(detailNavigation.dataset.scrolled, 'false')
+  await React.act(async () => {
+    detailBody.scrollTop = 100
+    detailBody.dispatchEvent(new window.Event('scroll'))
+  })
+  assert.equal(detailNavigation.dataset.scrolled, 'true')
+  assert.deepEqual([...mount.querySelectorAll('.ag-footer button')].map(button => button.textContent), ['复制', '归档', '关闭', '保存'])
+  assert.equal([...detailBody.querySelectorAll('button')].some(button => ['复制', '归档'].includes(button.textContent)), false)
   await click('审查图标')
   const selectedIcon = mount.querySelector('[aria-label="审查图标"][aria-pressed="true"] svg')
   assert.ok(selectedIcon)
   await fill('.ag-form textarea', '行业动态')
   assert.equal(polls, 0)
-  await click('工具与权限')
+  await click('工具设置')
+  assert.deepEqual([...mount.querySelectorAll('.ag-footer button')].map(button => button.textContent), ['关闭', '保存'])
+  assert.equal(detailNavigation.dataset.scrolled, 'false')
+  assert.equal(detailBody.scrollTop, 0)
   assert.match(mount.textContent, /当前对话的联网搜索服务尚未就绪/)
   const checkbox = [...mount.querySelectorAll('label')].find(el => el.textContent === 'Bash 终端').querySelector('input')
   await React.act(async () => checkbox.click())
   await click('记忆')
-  assert.equal(calls.at(-1).agentId, item.id)
+  assert.deepEqual(calls.at(-1), { action: 'agentText', agentId: item.id })
+  const memory = mount.querySelector('.pc-agent-details h2').closest('.pc-agent-details')
+  assert.match(memory.textContent, /全局记忆/)
+  assert.equal(memory.querySelectorAll('textarea').length, 1)
+  const editor = memory.querySelector('textarea')
+  assert.equal(editor.value, '全局常驻条目\n§\n全局按需条目')
+  assert.equal(memory.querySelector('select, input[type=search], .ag-tabs'), null)
+  assert.ok([...memory.querySelectorAll('button')].find(button => button.textContent === '保存记忆').disabled)
+  await fill('textarea[aria-label="全局记忆"]', '当前智能体全局记忆')
+  await click('保存记忆')
+  assert.deepEqual(calls.at(-1), { action: 'saveAgentText', agentId: item.id, revision: 'version', text: '当前智能体全局记忆' })
+  assert.equal(editor.value, '当前智能体全局记忆')
+  assert.match(memory.textContent, /已保存记忆/)
+  await fill('textarea[aria-label="全局记忆"]', '未保存的编辑')
+  const confirmBefore = window.confirm
+  window.confirm = () => false
+  await click('基本信息')
+  assert.equal(editor.value, '未保存的编辑')
+  window.confirm = confirmBefore
+  await fill('textarea[aria-label="全局记忆"]', '当前智能体全局记忆')
   const hide = hidden => React.act(async () => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
     document.dispatchEvent(new window.Event('visibilitychange'))
@@ -353,9 +411,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await hide(true)
   await hide(false)
   assert.equal(polls, 0)
-  const detailTabs = mount.querySelector('[aria-label="智能体详情"][role="group"]')
+  const detailTabs = mount.querySelector('[aria-label="智能体详情"][role="tablist"]')
   assert.deepEqual([...detailTabs.querySelectorAll('button')].map(button => button.textContent),
-    ['基本信息', '工具与权限', '记忆'])
+    ['基本信息', '工具设置', '记忆'])
   assert.doesNotMatch(mount.textContent, /发送委派|接收智能体|任务中心|更换固定会话|关联已有自动化任务|IM 私聊|配对码|IM 绑定/)
   assert.ok(!calls.some(entry => entry.action === 'activity'))
   assert.match(mount.textContent, /2 个子智能体执行中/)
@@ -438,6 +496,11 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(mount.querySelector('.ag-form input').value, '')
   assert.equal(mount.querySelector('button[type=submit]').disabled, true)
   await React.act(async () => root.render(React.createElement(memoryPage)))
+  assert.ok(mount.querySelector('select[aria-label="全局"] option[value="demo"]'))
+  assert.ok(mount.querySelector('select[aria-label="个人档案"]'))
+  assert.ok(mount.querySelector('input[placeholder="搜索当前范围"]'))
+  assert.deepEqual([...mount.querySelectorAll('.pc-agent-details .ag-tabs button')].map(button => button.textContent),
+    ['全部', '常驻', '按需', '整理', '待审批 0', '历史'])
   await click('＋ 新建')
   await fill('textarea', '归档测试记忆')
   await click('保存记忆')
