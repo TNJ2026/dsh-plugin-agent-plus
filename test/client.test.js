@@ -200,9 +200,9 @@ test('client shows approvals and validation errors, preserves drafts, and follow
     sessionId: 'current', useSession: select => select({}), useSessions: select => select(state),
   })))
   assert.match(mount.textContent, /已锁定个人上下文。.*首次发送消息时保存的 Soul.*之后新建的个人助手会话中自动加载/)
-  assert.match(mount.textContent, /通过 memory_search 查找最新的按需记忆/)
+  assert.match(mount.textContent, /发送消息即自动匹配相关按需记忆/)
   assert.match(mount.textContent, /session-1.*message-1.*以前的原话.*仅 Web/)
-  assert.match(mount.textContent, /使用 memory_search 按需召回/)
+  assert.match(mount.textContent, /发送消息时自动匹配召回/)
   assert.match(mount.textContent, /采纳 1\/2（50%） · 重复 2\/6（33%）/)
   assert.match(mount.textContent, /2\/4 次报告用量 · 输入 140 tokens · 缓存读\/写 200\/10 tokens · 输出 60 tokens/)
 
@@ -593,7 +593,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(mount.querySelector('button[type=submit]').disabled, true)
   await React.act(async () => root.render(React.createElement(memoryPage)))
   assert.ok(mount.querySelector('select[aria-label="全局"] option[value="demo"]'))
-  assert.ok(mount.querySelector('select[aria-label="个人档案"]'))
+  assert.ok(mount.querySelector('select[aria-label="个人上下文"]'))
   assert.ok(mount.querySelector('input[placeholder="搜索当前范围"]'))
   assert.deepEqual([...mount.querySelectorAll('.pc-agent-details .ag-tabs button')].map(button => button.textContent),
     ['全部', '常驻', '按需', '整理', '待审批 0', '历史'])

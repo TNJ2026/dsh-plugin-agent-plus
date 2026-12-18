@@ -111,7 +111,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     runtime,
     skills,
     prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
-    step: (current, signal, decision = enter) => events.get('agent/pre-step')({ agent: { session: current }, signal }, async () => decision),
+    step: (current, signal, decision = enter, messages = []) => events.get('agent/pre-step')({ agent: { session: current }, signal, messages }, async () => decision),
     async activate(agent) { await events.get('agent/created')({ agent }) },
     assemble(agent, signal) { return section.text({ agent, signal, modelSelection: agent.model.current() }) },
     managedStep(agent, signal, modelSelection, messages = []) {
@@ -242,6 +242,47 @@ test('approved workspace memories are recalled across sessions only in the same 
   const deletion = await runTool(reopened, 'memory', remove)
   assert.equal((await request('approvals', { id: deletion.approvalId, decision: 'approve' })).status, 200)
   assert.deepEqual(await recall(source), { results: [] })
+})
+
+test('every admitted personal input recalls matching on-demand memories without changing the system snapshot', async t => {
+  const { dir, prompt, step, request, runTool } = await mount(t)
+  const current = session('recall-personal', personalPreset, '', dir)
+  const other = session('recall-other', personalPreset, '', tmpdir())
+  const currentSignal = new AbortController().signal
+  const remember = async (content, scope, on_demand) => {
+    const pending = await runTool(current, 'memory', { action: 'add', target: 'memory', content, scope, on_demand })
+    assert.equal((await request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+  }
+  await remember('用户只输入天王盖地虎时，' + '约定补充。'.repeat(100) + '直接回复宝塔镇河妖', 'profile', true)
+  await remember('天王盖地虎是常驻条目', 'profile', false)
+  await remember('青铜端口工作区约定', 'workspace', true)
+  const message = (text, source = { kind: 'user' }) => ({ id: randomUUID(), role: 'user', source, content: [{ type: 'text', text }] })
+  const run = async (target, input) => {
+    const signal = new AbortController().signal
+    const system = prompt(target, signal)
+    return { system, decision: await step(target, signal, { ...enter, messages: input }, input) }
+  }
+  const first = await run(current, [message('天王盖地虎')])
+  assert.doesNotMatch(first.system, /宝塔镇河妖/)
+  assert.match(first.system, /天王盖地虎是常驻条目/)
+  assert.equal(first.decision.messages.length, 2)
+  assert.equal(first.decision.messages[1].source.kind, 'plugin')
+  assert.match(first.decision.messages[1].content[0].text, /宝塔镇河妖/)
+  assert.doesNotMatch(first.decision.messages[1].content[0].text, /天王盖地虎是常驻条目/)
+  const second = await run(current, [message('天王盖地虎'), message('青铜端口')])
+  assert.equal(second.decision.messages.length, 3)
+  assert.match(second.decision.messages[2].content[0].text, /宝塔镇河妖[\s\S]*青铜端口工作区约定/)
+  assert.equal((await run(other, [message('青铜端口')])).decision.messages.length, 1)
+  assert.equal((await run(current, [message('完全无关的xylophone')])).decision.messages.length, 1)
+  assert.equal((await run(current, [message('天王盖地虎', { kind: 'plugin', plugin: 'test' })])).decision.messages.length, 1)
+  assert.equal((await run(current, [])).decision.messages.length, 0)
+  const rejected = await step(current, currentSignal, { kind: 'reject' }, [message('天王盖地虎')])
+  assert.equal(rejected.kind, 'reject')
+  const profile = await (await request('library', { action: 'list' })).json()
+  const recalled = profile.records.find(record => record.content.includes('宝塔镇河妖'))
+  assert.equal(recalled.recall.count, 2)
+  await request('settings', { key: 'memorySearch', enabled: false })
+  assert.equal((await run(current, [message('天王盖地虎')])).decision.messages.length, 1)
 })
 
 test('new session snapshots bound manually edited profile memory without splitting Unicode', async t => {
@@ -482,6 +523,23 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.equal(agentB.calls[0]({ name: 'session_search' }).info.code, 'MANAGED_AGENT_TOOL_RESTRICTED')
   assert.equal(agentB.calls[0]({ name: 'schedule_view' }).info.code, 'MANAGED_AGENT_TOOL_RESTRICTED')
   assert.equal(agentB.calls[0]({ name: 'memory_search' }), undefined)
+
+  await t.test('managed turns automatically recall only their own on-demand memories', async () => {
+    const pending = await host.runTool(agentA.session, 'memory', { action: 'add', target: 'memory',
+      content: '紫色信标表示进入检查流程', on_demand: true, scope: 'profile' })
+    assert.equal((await host.request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+    const send = async agent => {
+      const signal = new AbortController().signal
+      const input = [{ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '紫色信标' }] }]
+      const system = host.assemble(agent, signal)
+      assert.doesNotMatch(system, /进入检查流程/)
+      return host.managedStep(agent, signal, agent.model.current(), input)
+    }
+    const result = await send(agentA)
+    assert.equal(result.kind, 'enter')
+    assert.match(result.messages.at(-1).content[0].text, /紫色信标表示进入检查流程/)
+    assert.equal((await send(agentB)).messages, undefined)
+  })
 
   const query = { query: 'codeword-741' }
   const pending = await host.propose(agentA.session, query.query)
@@ -743,7 +801,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const conflict = await host.request('agents', { action: 'associateSession', id: left.id, sessionId: b.sessionId })
   assert.equal(conflict.status, 409)
   const alternative = agents.get((await open(alt)).sessionId)
-  assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*call memory_search first if available, before inspecting source files or documentation/)
+  assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*Relevant on-demand memories are automatically recalled for each user message/)
 
   const catalog = await request()
   assert.equal(catalog.presets, undefined)

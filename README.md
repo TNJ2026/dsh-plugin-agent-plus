@@ -67,9 +67,9 @@ At the first message, the plugin reads the latest files from disk and saves a sn
 
 The sidebar’s **Memory → Always loaded** (记忆 → 常驻) view and the **Memory** editor in **Personal Context** edit the same always-loaded entries.
 
-Open **Memory** (记忆) in the sidebar. Select a profile or agent, then a global or workspace scope. Search, add, edit, merge, or delete entries. Switch global entries between always-loaded and on-demand modes. Workspace entries remain on demand. Open a source session where available. Select multiple proposals to approve or reject them individually in sequence. Conflicts remain pending.
+Open **Memory** (记忆) in the sidebar. Select **Personal Context** (个人上下文) or an agent, then a global or workspace scope. Search, add, edit, merge, or delete entries. Switch global entries between always-loaded and on-demand modes. Workspace entries remain on demand. Open a source session where available. Select multiple proposals to approve or reject them individually in sequence. Conflicts remain pending.
 
-- **Organize** flags expired entries and low or normal priority pinned entries without a search hit for 30 days. Expiration is a reminder. Priority breaks ties in search relevance. Counts cover results returned by `memory_search` since upgrading.
+- **Organize** flags expired entries and low or normal priority pinned entries without a search hit for 30 days. Expiration is a reminder. Priority breaks ties in search relevance. Counts cover automatic recall and results returned by `memory_search`.
 - Select 2–100 entries to request semantic analysis. Confirmation sends the selection to the default model and may incur charges. Review proposed merges, conditions and expiry dates before saving.
 - **History** keeps the last 20 pre-edit snapshots per scope. Restoring replaces that scope. JSON exports include source excerpts and recall statistics. Keep backups private. Import appends distinct text with fresh IDs and omits history, provenance and counters.
 
@@ -82,9 +82,9 @@ Open **Memory** (记忆) in the sidebar. Select a profile or agent, then a globa
 
 DSH identifies the workspace from the session's original local directory and resolves directory aliases. Changing a tool's working directory leaves the scope intact. Sessions without a resolvable local directory can only use profile memory.
 
-Ask the assistant to use `memory_search` in another chat in the same workspace. A search returns up to five matches with IDs, scopes, excerpts, applicability conditions, and available sources. Use the ID and scope to replace or delete an entry. Background review has access to profile memory and the current workspace's memory.
+When memory retrieval is enabled, Personal Assistant and managed agent sessions automatically match their own global on-demand and current workspace memories for every user message, adding up to five relevant matches per message to the turn context. The assistant can use `memory_search` for additional lookups, including IDs, scopes, excerpts, applicability conditions and available sources. Use the ID and scope to replace or delete an entry. Background review has access to profile memory and the current workspace's memory.
 
-Workspace entries live in `personal-context/workspaces/` under the profile. They enter the conversation as tool results when retrieved. Editing or deleting them affects future searches. Older plugin versions cannot read stores with pending workspace proposals.
+Workspace entries live in `personal-context/workspaces/` under the profile. Retrieved entries enter the conversation through automatic recall context or tool results. Editing or deleting them affects future searches. Older plugin versions cannot read stores with pending workspace proposals.
 
 ### In-chat memory proposals
 
