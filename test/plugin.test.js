@@ -33,7 +33,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
   const tools = new Map()
   const events = new Map()
   const cleanup = []
-  let section, runtime
+  let section, runtime, recallContext
   t.after(async () => {
     for (const dispose of cleanup.reverse()) await dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -68,7 +68,10 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       tools.set(tool.name, tool)
       return () => tools.delete(tool.name)
     } },
-    systemPrompt: { context: definition => { runtime = definition }, section: definition => { section = definition } },
+    systemPrompt: { context: definition => {
+      if (definition.name === 'agent-plus-recalled-memory') recallContext = definition
+      else runtime = definition
+    }, section: definition => { section = definition } },
     on: (event, listener) => {
       events.set(event, listener)
       return () => events.delete(event)
@@ -109,6 +112,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     dir,
     hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
     runtime,
+    recallContext: (current, signal) => recallContext.text({ agent: { session: current }, signal }),
     skills,
     prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
     step: (current, signal, decision = enter, messages = []) => events.get('agent/pre-step')({ agent: { session: current }, signal, messages }, async () => decision),
@@ -245,7 +249,7 @@ test('approved workspace memories are recalled across sessions only in the same 
 })
 
 test('every admitted personal input recalls matching on-demand memories without changing the system snapshot', async t => {
-  const { dir, prompt, step, request, runTool } = await mount(t)
+  const { dir, prompt, step, request, runTool, recallContext } = await mount(t)
   const current = session('recall-personal', personalPreset, '', dir)
   const other = session('recall-other', personalPreset, '', tmpdir())
   const currentSignal = new AbortController().signal
@@ -260,29 +264,29 @@ test('every admitted personal input recalls matching on-demand memories without 
   const run = async (target, input) => {
     const signal = new AbortController().signal
     const system = prompt(target, signal)
-    return { system, decision: await step(target, signal, { ...enter, messages: input }, input) }
+    const decision = await step(target, signal, { ...enter, messages: input }, input)
+    return { system, decision, context: recallContext(target, signal) }
   }
   const first = await run(current, [message('天王盖地虎')])
   assert.doesNotMatch(first.system, /宝塔镇河妖/)
   assert.match(first.system, /天王盖地虎是常驻条目/)
-  assert.equal(first.decision.messages.length, 2)
-  assert.equal(first.decision.messages[1].source.kind, 'plugin')
-  assert.match(first.decision.messages[1].content[0].text, /宝塔镇河妖/)
-  assert.doesNotMatch(first.decision.messages[1].content[0].text, /天王盖地虎是常驻条目/)
+  assert.equal(first.decision.messages.length, 1)
+  assert.match(first.context, /宝塔镇河妖/)
+  assert.doesNotMatch(first.context, /天王盖地虎是常驻条目/)
   const second = await run(current, [message('天王盖地虎'), message('青铜端口')])
-  assert.equal(second.decision.messages.length, 3)
-  assert.match(second.decision.messages[2].content[0].text, /宝塔镇河妖[\s\S]*青铜端口工作区约定/)
-  assert.equal((await run(other, [message('青铜端口')])).decision.messages.length, 1)
-  assert.equal((await run(current, [message('完全无关的xylophone')])).decision.messages.length, 1)
-  assert.equal((await run(current, [message('天王盖地虎', { kind: 'plugin', plugin: 'test' })])).decision.messages.length, 1)
-  assert.equal((await run(current, [])).decision.messages.length, 0)
+  assert.equal(second.decision.messages.length, 2)
+  assert.match(second.context, /宝塔镇河妖[\s\S]*青铜端口工作区约定/)
+  assert.equal((await run(other, [message('青铜端口')])).context, '')
+  assert.equal((await run(current, [message('完全无关的xylophone')])).context, '')
+  assert.equal((await run(current, [message('天王盖地虎', { kind: 'runtime-context' })])).context, '')
+  assert.equal((await run(current, [])).context, '')
   const rejected = await step(current, currentSignal, { kind: 'reject' }, [message('天王盖地虎')])
   assert.equal(rejected.kind, 'reject')
   const profile = await (await request('library', { action: 'list' })).json()
   const recalled = profile.records.find(record => record.content.includes('宝塔镇河妖'))
   assert.equal(recalled.recall.count, 2)
   await request('settings', { key: 'memorySearch', enabled: false })
-  assert.equal((await run(current, [message('天王盖地虎')])).decision.messages.length, 1)
+  assert.equal((await run(current, [message('天王盖地虎')])).context, '')
 })
 
 test('new session snapshots bound manually edited profile memory without splitting Unicode', async t => {
@@ -533,12 +537,13 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
       const input = [{ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '紫色信标' }] }]
       const system = host.assemble(agent, signal)
       assert.doesNotMatch(system, /进入检查流程/)
-      return host.managedStep(agent, signal, agent.model.current(), input)
+      const decision = await host.managedStep(agent, signal, agent.model.current(), input)
+      return { decision, context: host.recallContext(agent.session, signal) }
     }
     const result = await send(agentA)
-    assert.equal(result.kind, 'enter')
-    assert.match(result.messages.at(-1).content[0].text, /紫色信标表示进入检查流程/)
-    assert.equal((await send(agentB)).messages, undefined)
+    assert.equal(result.decision.kind, 'enter')
+    assert.match(result.context, /紫色信标表示进入检查流程/)
+    assert.equal((await send(agentB)).context, '')
   })
 
   const query = { query: 'codeword-741' }
