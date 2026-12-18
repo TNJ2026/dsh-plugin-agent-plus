@@ -1,3 +1,4 @@
+import { sessionKey } from '../lib/prompt-cache/ledger.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -25,18 +26,18 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   })
 
   let view
-  let onSessionsChanged
+  const sessionListeners = new Set()
   const registrations = []
   const settings = new Map()
   const state = { byId: { current: {
-    projectionValues: { agentPreset: 'dsh-personal-chat' }, retainedBy: { mainView: 1 },
+    projectionValues: { agentPreset: 'dsh-personal-chat', title: 'Flash 测试' }, retainedBy: { mainView: 1 },
   } } }
   window.__ModuleLoader__ = { load({ id, factory }) {
     assert.equal(id, 'dsh-plugin-agent-plus')
     disposeSlots = factory(name => { assert.equal(name, 'react'); return React }).apply({
       sessions: { list: { getSnapshot: () => state, subscribe: listener => {
-        onSessionsChanged = listener
-        return () => { onSessionsChanged = null }
+        sessionListeners.add(listener)
+        return () => sessionListeners.delete(listener)
       } } },
       slots: { inject: (_name, initialize) => initialize(), register: (slot, component) => {
         if (slot.name !== 'conversation.view') {
@@ -70,8 +71,34 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   const skillReview = { ...review, proposals: { queued: 1, duplicate: 0, blocked: 0, approved: 0, rejected: 0 } }
   const toolSearchChanges = []
   let toolSearch = { enabled: false, tools: ['mcp__*'], supported: true }
-  const flags = { reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
+  let cacheStatsV2 = false
+  let cacheFails = false
+  const flags = { promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
+    if (url.endsWith('/prompt-cache')) {
+      if (cacheFails) return Response.json({ error: 'retry' }, { status: 500 })
+      const totals = {
+          normal: { compared: 2, baseline: 0.1, comparedCost: 0.025, misses: 2, change_append: 1, change_tools: 1, requests: 3, unpriced: 1, unknownCache: 1, unknownUsage: 0, cacheReadTokens: 750, measuredPromptTokens: 1000, estimatedCost: 0.025 },
+          cache_warm: { requests: 1, unpriced: 0, estimatedCost: 0.000012 },
+      }
+      const periods = Object.fromEntries([1,7,30].map(d => {
+        const current = { ...totals, ...(cacheStatsV2 ? { compaction: { requests: 1, estimatedCost: 0.05, unpriced: 0 } } : {}), normal: { ...totals.normal, requests: d + 2 } }
+        return [d, { totals: current, sessions: [{ key: sessionKey('current'), requests: 3, cost: 0.19,
+          saved: 0.34, input: 100, read: 76, unpriced: 0, compared: 3, ordinary: 3 }], models: [{ provider: 'route', model: 'flash', ...current }],
+          daily: [{ date: '2026-12-18', ...current }] }]
+      }))
+      return Response.json({ mode: flags.promptCacheEnabled ? 'monitor' : 'off', currency: 'CNY',
+        ...(options && flags.promptCacheEnabled && cacheStatsV2 ? {
+          compressionBudget: { limit: 0.50, remaining: 0.45, reserved: 0 },
+          compression: { periods: { 1: { attempts: 1, completed: 1, recovered: 1, net: 0.02, actual: 7 } },
+            rows: [{ day: Math.floor(Date.parse('2026-12-18') / 86400000), time: Date.now(), key: sessionKey('current'),
+              sent: true, reason: 'compact-done', early: true, model: 'flash', actual: 7, paidAt: 6, net: 0.02,
+              active: true, estimatedCost: 0.05 }] }
+        } : {}),
+        calibration: { mature: 12, pending: 2 }, compaction: 'observe', early: true, totals, periods, recent: [{ early: true, reason: 'compact-inactive', model: 'flash',
+          sessionId: 's2', time: Date.now(), pressure: 0.765, followups: 3, adjustment: -1, baseFollowups: 4, calibrationSamples: 6, breakEven: 6, contextTokens: 32400, expected: 0.006 }, { purpose: 'normal', reason: 'monitor' }, { purpose: 'cache_warm', reason: 'renewed',
+          time: Date.now(), provider: 'fixture', model: 'demo', sessionId: 's1', usage: { cacheReadTokens: 9000 }, estimatedCost: 0.000012 }] })
+    }
     if (url.endsWith('/settings')) {
       if (options.method === 'POST') {
         const { key, enabled } = JSON.parse(options.body)
@@ -121,7 +148,42 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 13)
+  assert.equal(switches.length, 14)
+  const stats = mount.querySelector('.ap-cache')
+  assert.match(stats.textContent, /75\.0%.*1 次未估价/)
+  assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', 'CNY 0.03', 'CNY 0.00', 'CNY 0.10', 'CNY 0.03', 'CNY 0.07'])
+  assert.match(stats.textContent, /节省 75.0%.*未命中分析（2 次请求）.*仅追加消息.*工具声明/)
+  assert.equal(stats.querySelector('li > div:nth-child(2) strong').textContent, 'CNY 0.00')
+  assert.match(stats.textContent, /续期记录（1）.*续期成功.*fixture.*demo.*s1.*9,000/)
+  assert.match(stats.textContent, /缓存感知压缩 · 仅评估.*无需等待缓存到期.*提前压缩 · 活跃度或预计续聊次数不足.*76.5%.*32,400 tokens.*预计续聊 3 次.*原预测 4 次.*至少需 6 次.*CNY 0.01/)
+  assert.match(stats.textContent, /已观察满 24 小时 12 条，观察中 2 条/)
+  const ranges = stats.querySelectorAll('.ap-period button')
+  assert.equal(ranges.length, 3)
+  await React.act(async () => ranges[1].click())
+  assert.deepEqual([...stats.querySelectorAll('tbody td:last-child')].map(el => el.firstChild.textContent), ['CNY 0.03', 'CNY 0.03'])
+  assert.match(stats.textContent, /9 次请求.*每日费用趋势.*12-18.*分模型统计.*flash/)
+  await React.act(async () => ranges[2].click())
+  assert.match(stats.textContent, /32 次请求/)
+  const sessionDetails = [...stats.querySelectorAll('details')].find(el => el.textContent.includes('分会话统计'))
+  await React.act(async () => {
+    sessionDetails.open = true
+    sessionDetails.dispatchEvent(new window.Event('toggle'))
+    await new Promise(resolve => setTimeout(resolve, 15))
+  })
+  assert.match(sessionDetails.textContent, /Flash 测试.*76.0%.*CNY 0.19.*CNY 0.34/)
+  cacheStatsV2 = true
+  await React.act(async () => ranges[0].click())
+  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
+  assert.match(stats.textContent, /压缩成功率100.0%.*预计压缩净收益CNY 0.02.*今日剩余预算CNY 0.45.*实际续聊 7 次.*已回本（第 6 次）/)
+  await React.act(async () => switchFor('提示词缓存监测').click())
+  assert.equal(flags.promptCacheEnabled, false)
+  assert.match(stats.textContent, /监测已关闭/)
+  cacheFails = true
+  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
+  assert.match(stats.textContent, /读取缓存统计失败/)
+  cacheFails = false
+  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
+  assert.equal(stats.querySelector('[role=alert]'), null)
   for (const title of ['常驻记忆 · Memory', '助手风格 · Soul', '用户偏好 · User']) assert.equal(switchFor(title), undefined)
   assert.equal(switchFor('自动派发').disabled, true)
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
@@ -193,7 +255,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.match(mount.textContent, /已开启，对之后新建的个人助手会话生效/)
 
   state.byId.current.projectionValues.agentPreset = 'standard'
-  onSessionsChanged()
+  for (const listener of sessionListeners) listener()
   assert.equal(view, null)
 })
 

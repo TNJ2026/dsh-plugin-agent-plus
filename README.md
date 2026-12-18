@@ -6,6 +6,8 @@ Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and
 
 [Installation](#installation) · [Quick start](#quick-start) · [Personal Assistant and memory](#personal-assistant-and-memory) · [Managed agents](#managed-agents) · [Kanban](#kanban) · [Scheduled tasks](#scheduled-tasks) · [Skills and tools](#skills-and-tools) · [Training data export and batch runs](#training-data-export-and-batch-runs) · [Settings](#settings)
 
+[Prompt cache monitoring](docs/prompt-cache.zh-CN.md) is off by default. Set `promptCache.mode` to `monitor` in the plugin config to track provider cache usage without additional requests. Paid refresh requires a verified adapter. No live route ships enabled.
+
 ## Installation
 
 Download the [v0.38.0 installation package](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.0/dsh-plugin-agent-plus-0.38.0.tgz). To build from source, follow the [automation build instructions](automation/README.md), then run `npm pack` from the plugin directory.
