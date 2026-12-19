@@ -219,7 +219,20 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('input[aria-label=看板名称]', 'Research')
   await React.act(async () => button('创建看板').click())
   await settle()
-  const board = window.document.querySelector('[aria-label=切换看板]')
+  const reopenBoard = async () => {
+    await React.act(async () => root.render(null))
+    await React.act(async () => root.render(React.createElement(registrations.get('main:agent-plus-kanban'))))
+    await settle()
+    return window.document.querySelector('[aria-label=切换看板]')
+  }
+  const createdId = window.document.querySelector('[aria-label=切换看板]').value
+  assert.equal((await reopenBoard()).value, createdId)
+  await type('[aria-label=切换看板]', 'default')
+  await settle()
+  assert.equal((await reopenBoard()).value, 'default')
+  await type('[aria-label=切换看板]', createdId)
+  await settle()
+  const board = await reopenBoard()
   assert.equal(board.selectedOptions[0].textContent, 'Research')
   assert.equal(window.document.querySelector('.kb-card'), null)
   await React.act(async () => button('新建任务').click())
@@ -295,7 +308,16 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('[aria-label=确认看板名称]', 'Updated')
   host.agents.agents.get(agentB).enabled = false
   await clickBoardAction('确认删除')
-  assert.equal(window.document.querySelector('[aria-label=切换看板]').options.length, 1)
+  assert.equal((await reopenBoard()).options.length, 1)
+  const key = 'dsh-plugin-agent-plus.kanban.lastBoardId'
+  assert.equal(window.localStorage.getItem(key), null)
+  // Simulate deletion from a different client while the board page was closed.
+  window.localStorage.setItem(key, researchBoardId)
+  assert.equal((await reopenBoard()).value, 'default')
+  assert.equal(window.localStorage.getItem(key), null)
+  window.localStorage.setItem(key, 'invalid')
+  assert.equal((await reopenBoard()).value, 'default')
+  window.localStorage.removeItem(key)
   await clickBoardAction('管理看板')
   assert.ok(button('删除看板').disabled)
   await clickBoardAction('完成')
