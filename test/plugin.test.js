@@ -33,7 +33,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
   const tools = new Map()
   const events = new Map()
   const cleanup = []
-  let section, runtime, recallContext
+  let section, runtime, recallContext, completionContext
   t.after(async () => {
     for (const dispose of cleanup.reverse()) await dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -70,6 +70,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     } },
     systemPrompt: { context: definition => {
       if (definition.name === 'agent-plus-recalled-memory') recallContext = definition
+      else if (definition.name === 'agent-plus-user-delegation-completion') completionContext = definition
       else runtime = definition
     }, section: definition => { section = definition } },
     on: (event, listener) => {
@@ -117,6 +118,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
     runtime,
     recallContext: (current, signal) => recallContext.text({ agent: { session: current }, signal }),
+    completionContext: (current, signal) => completionContext.text({ agent: { session: current }, signal }),
     skills,
     prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
     step: (current, signal, decision = enter, messages = []) => events.get('agent/pre-step')({ agent: { session: current }, signal, messages }, async () => decision),
@@ -928,10 +930,11 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const initialCreates = creates
   const listing = await delegate({ action: 'list', sourceId: sender.id })
   assert.ok(listing.targets.some(item => item.id === recipient.id))
-  const forward = await delegate({ action: 'send', sourceId: sender.id, targetId: recipient.id,
-    requestKey: randomUUID(), task: 'Review this change' })
+  const forward = await delegate({ action: 'mention', sessionId: source.sessionId, sourceId: sender.id, targetId: recipient.id,
+    targetSessionId: null, requestKey: randomUUID(), task: 'Review this change' })
   assert.equal(forward.targetId, recipient.id, JSON.stringify(forward))
   assert.equal(forward.native, true)
+  assert.equal(forward.userInitiated, true)
   assert.equal(forward.sourceSessionId, source.sessionId)
   assert.equal(creates, initialCreates)
   assert.equal(workspace.sessionIds.includes(forward.targetSessionId), false)
@@ -959,7 +962,45 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const checked = await delegate({ action: 'check', sourceId: sender.id, id: forward.id })
   assert.equal(checked.status, 'completed')
   assert.equal(checked.reply, 'Reviewed')
+  const parent = agents.get(source.sessionId)
+  const completionSignal = new AbortController().signal
+  const notice = {
+    id: 'native-completion', role: 'user', source: { kind: 'subagent-settled', form: 'notice',
+      senderSessionId: child.session.id, summary: 'Background subagent agent-2 finished', stopReason: 'completed' },
+    content: [{ type: 'text', text: 'Its closing message: Reviewed' }],
+  }
+  await host.request('settings', { key: 'memorySearch', enabled: false })
+  host.assemble(parent, completionSignal)
+  await host.managedStep(parent, completionSignal, parent.model.current(), [notice])
+  const completion = host.completionContext(parent.session, completionSignal)
+  assert.match(completion, /explicitly assigned by the human using @/)
+  assert.match(completion, /Review this change/)
+  assert.match(completion, /Background subagent agent-2 finished/)
+  assert.equal(host.completionContext(child.session, completionSignal), '')
+  assert.equal(host.recallContext(parent.session, completionSignal), '')
   assert.equal(deliveries.length, 1)
+
+  // The ordinary DSH conversation is the reported regression. The same
+  // runtime guidance must be generated without a managed parent identity.
+  const ordinaryId = randomUUID()
+  await services.sessionController.create({ sessionId: ordinaryId, agentPreset: personalPreset, workspaceId: workspace.id })
+  const ordinary = agents.get(ordinaryId)
+  const ordinaryTargets = await delegate({ action: 'mentions', sessionId: ordinaryId })
+  const ordinaryTask = await delegate({ action: 'mention', sessionId: ordinaryId, sourceId: ordinaryTargets.sourceId,
+    targetId: recipient.id, targetSessionId: null, requestKey: randomUUID(), task: 'Calculate 121+87328*2' })
+  assert.equal(ordinaryTask.userInitiated, true)
+  assert.equal(ordinaryTask.sourceSessionId, ordinaryId)
+  const ordinaryNotice = { ...notice, id: 'ordinary-native-completion',
+    source: { ...notice.source, senderSessionId: ordinaryTask.targetSessionId },
+    content: [{ type: 'text', text: 'Its closing message: 174777' }] }
+  // Already started children still report their results after disabling delegation.
+  await host.request('settings', { key: 'delegation', enabled: false })
+  const ordinarySignal = new AbortController().signal
+  await host.managedStep(ordinary, ordinarySignal, ordinary.model.current(), [ordinaryNotice])
+  assert.match(host.completionContext(ordinary.session, ordinarySignal), /Calculate 121\+87328\*2/)
+  assert.match(host.completionContext(ordinary.session, ordinarySignal), /report its actual result to the user/)
+  assert.equal(host.completionContext(parent.session, ordinarySignal), '')
+  assert.equal(deliveries.length, 2)
 
 })
 

@@ -228,6 +228,32 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const result = await api({ ...task, targetSessionId: 'previous' })
   assert.equal(result.sourceSessionId, 'ordinary')
   assert.ok(result.sourceCommandId)
+  assert.equal(result.userInitiated, true)
+  const notification = (delegation, id = 'settled-' + delegation.id, stopReason = 'completed') => ({
+    id, role: 'user', source: { kind: 'subagent-settled', senderSessionId: delegation.targetSessionId,
+      summary: 'Background subagent agent-2 finished', stopReason },
+    content: [{ type: 'text', text: 'Background subagent agent-2 finished' }, { type: 'text', text: '95' }],
+  })
+  const parentSession = services.sessions.get('ordinary')
+  const manualNotice = notification(result)
+  const context = plugin.manualCompletionContext(parentSession, [manualNotice])
+  assert.match(context, /explicitly assigned by the human using @/)
+  assert.match(context, /report its actual result to the user/)
+  assert.match(context, /Background subagent agent-2 finished/)
+  assert.ok(context.includes(result.targetSessionId))
+  assert.equal(savedRequests.get(result.id).status, 'queued', 'the notice can arrive before the result callback')
+  assert.equal(plugin.manualCompletionContext(services.sessions.get('aux'), [manualNotice]), '')
+  assert.equal(plugin.manualCompletionContext(parentSession, [{ ...manualNotice, source: { kind: 'user' } }]), '')
+  const saved = savedRequests.get(result.id)
+  savedRequests.set(result.id, { ...saved, userInitiated: undefined })
+  assert.equal(plugin.manualCompletionContext(parentSession, [manualNotice]), context, 'pre-upgrade native command records retain human origin')
+  savedRequests.set(result.id, saved)
+  eventsOf('ordinary').push(event('turn/start', {}), event('user/message', manualNotice))
+  assert.equal(plugin.manualCompletionContext(parentSession), context, 'guidance stays active during the notification turn')
+  eventsOf('ordinary').push(event('turn/end', {}))
+  assert.equal(plugin.manualCompletionContext(parentSession), '')
+  assert.equal(plugin.manualCompletionContext(parentSession, [notification(result, 'resumed-child')]), '',
+    'later executions of the same child do not refer to the original manual assignment')
   const recordedCommands = commandRuns
   assert.equal((await api(task)).id, result.id)
   assert.equal(commandRuns, recordedCommands)
@@ -288,6 +314,8 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const fromTool = await run(direct, b)
   assert.equal(fromTool.sourceSessionId, 'ordinary')
   assert.ok(fromTool.sourceCallId)
+  assert.equal(plugin.manualCompletionContext(parentSession, [notification(fromTool)]), '',
+    'automatic delegation settlements must not be attributed to the human')
   assert.equal((await card('ordinary', 'tool', fromTool.sourceCallId)).item.id, fromTool.id)
   assert.equal((await card('aux', 'tool', fromTool.sourceCallId)).item, null)
   assert.equal((await card('ordinary', 'receipt', savedRequests.get(fromTool.id).replyId)).item, null)
