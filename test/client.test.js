@@ -406,13 +406,13 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   const { claim } = provider.onPick({ session, candidate, position: 'leading' })
   assert.equal(claim.token, '@研究助手 ')
   assert.equal((await claim.submit(' ')).kind, 'error')
-  assert.equal((await claim.submit('测试')).kind, 'success')
+  assert.deepEqual(await claim.submit('测试'), { kind: 'success' }, 'native card handles successful startup without a notice')
   assert.equal(calls.at(-1).sessionId, 'aux')
   assert.equal(calls.at(-1).targetSessionId, 'fixed')
   mentionResults.push({ status: 'failed', endReason: 'startup' }, { status: 'unknown' })
   assert.equal((await claim.submit('重试')).kind, 'error')
   const failedKey = calls.at(-1).requestKey
-  assert.equal((await claim.submit('重试')).kind, 'success')
+  assert.deepEqual(await claim.submit('重试'), { kind: 'success', text: '委派已登记，投递待核对，请勿重复发送。' })
   const uncertainKey = calls.at(-1).requestKey
   assert.notEqual(uncertainKey, failedKey)
   assert.equal((await claim.submit('重试')).kind, 'success')
