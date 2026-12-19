@@ -93,7 +93,10 @@ test('client shows approvals and validation errors, preserves drafts, and follow
           compression: { periods: { 1: { attempts: 1, completed: 1, recovered: 1, net: 0.02, actual: 7 } },
             rows: [{ day: Math.floor(Date.parse('2026-12-18') / 86400000), time: Date.now(), key: sessionKey('current'),
               sent: true, reason: 'compact-done', early: true, model: 'flash', actual: 7, paidAt: 6, net: 0.02,
-              active: true, estimatedCost: 0.05 }] }
+              active: true, estimatedCost: 0.05 }, {
+              day: Math.floor(Date.parse('2026-12-18') / 86400000), time: Date.now(), key: sessionKey('current'),
+              sent: false, reason: 'compact-short', early: true, model: 'flash', actual: 2, expected: 0.03, followups: 3,
+              simulation: { status: 'pending', requests: 3, reads: 24000, rebuild: 0.01, net: -0.004 } }] }
         } : {}),
         calibration: { mature: 12, pending: 2 }, compaction: 'observe', early: true, earlyToolReads: true, totals, periods, recent: [{ early: true, reason: 'compact-inactive', toolObservation: true, model: 'flash',
           sessionId: 's2', time: Date.now(), pressure: 0.765, followups: 3, adjustment: -1, baseFollowups: 4, calibrationSamples: 6, breakEven: 6, contextTokens: 32400, expected: 0.006 }, { purpose: 'normal', reason: 'monitor' }, { purpose: 'cache_warm', reason: 'renewed',
@@ -176,6 +179,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => ranges[0].click())
   await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
   assert.match(stats.textContent, /压缩成功率100.0%.*预计压缩净收益CNY 0.02.*今日剩余预算CNY 0.45.*实际续聊 7 次.*已回本（第 6 次）/)
+  assert.match(stats.textContent, /模拟收益 · 追踪中 1 条.*摘要估价 CNY 0.03.*实际续聊 2 次 · 缓存读取 24,000 tokens（3 次请求）.*模拟净支出 CNY 0.00（收益率 -10.00%）/)
   await React.act(async () => switchFor('提示词缓存监测').click())
   assert.equal(flags.promptCacheEnabled, false)
   assert.match(stats.textContent, /监测已关闭/)

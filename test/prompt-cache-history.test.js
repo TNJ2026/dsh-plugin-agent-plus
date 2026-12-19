@@ -169,3 +169,51 @@ test('broken decision journal leaves billing intact and never overwrites invalid
   assert.equal(book.report().storageError,false)
   assert.equal(readFileSync(path,'utf8'),'broken')
 })
+
+test('observe decisions overlap independently across restart, charge one rebuild and never affect spend', t => {
+  const { dir } = profile(t)
+  t.mock.timers.enable({ apis:['Date'], now:Date.parse('2026-12-17T15:59:59Z') })
+  const book = ledger(dir,'CNY')
+  const detail = { simulate:true, expected:0.002, removed:100, replacement:640 }
+  book.record(request,'compact-short',detail)
+  t.mock.timers.tick(2000)
+  const call = { ...request, started:Date.now() }
+  book.tracking.follow({ ...call, sessionId:'different' },u,'stop')
+  book.tracking.follow(call,u,'tool-calls')
+  book.tracking.follow(call,u,'stop')
+  book.record(request,'compact-observe',detail)
+  const restored = ledger(dir,'CNY')
+  restored.tracking.follow(call,{...u,cacheReadTokens:400},'stop')
+  const { rows, periods } = ledger(dir,'CNY').report().compression
+  assert.deepEqual(rows.map(r=>[r.actual,r.simulation.requests,r.simulation.reads]),[[1,1,400],[2,3,580]])
+  assert.equal(rows[1].simulation.rebuild,640*(2-0.04)/1e6)
+  assert.ok(Math.abs(rows[1].simulation.net - (190*0.04/1e6-640*1.96/1e6-0.002))<1e-12)
+  assert.equal(periods[7].net,null)
+  assert.equal(restored.dailyCompactionCost(),0)
+  assert.ok(rows.every(r=>r.net===null && !r.sent))
+  t.mock.timers.tick(86400000-2000)
+  restored.tracking.follow({...call,started:Date.now()},u,'stop')
+  assert.deepEqual(restored.report().compression.rows.map(r=>[r.actual,r.simulation.status]),[[2,'pending'],[2,'complete']])
+  restored.tracking.close(request.sessionId)
+  assert.deepEqual(ledger(dir,'CNY').report().compression.rows.map(r=>r.simulation.status),['closed','complete'])
+})
+
+test('simulation handles unknown usage, missing estimates, model changes and old records', t => {
+  const book = ledger(profile(t).dir,'CNY')
+  book.record(request,'compact-short')
+  book.record(request,'compact-service',{simulate:true})
+  book.record(request,'compact-observe',{simulate:true,expected:0.01,removed:90,replacement:30})
+  const call = {...request,started:Date.now()}
+  const initial = book.report().compression.rows
+  assert.equal(initial[0].simulation.net,-0.01)
+  assert.equal(initial[1].simulation.net,null)
+  assert.equal(initial[2].simulation,undefined)
+  book.tracking.follow(call,undefined,'stop')
+  book.tracking.follow({...call,model:'other'},u,'stop')
+  book.tracking.follow(call,u,'stop')
+  const [r] = book.report().compression.rows
+  assert.equal(r.actual,1)
+  assert.equal(r.simulation.status,'closed')
+  assert.equal(r.simulation.incomplete,true)
+  assert.equal(r.simulation.net,null)
+})
