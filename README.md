@@ -223,7 +223,7 @@ The agent badge shows the name and conversation type. Click it to open the agent
 
 To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient runs as a native DSH subagent of the current conversation, using its configured model, role, memory and tool settings. Follow progress and results in DSH’s native subagent panel.
 
-Ordinary chats support manual mentions by default. A regular model does not gain delegation tools. Selecting an agent in the model picker lets that agent delegate from the current conversation when its runtime supports DSH tools.
+With delegation enabled, a model that supports DSH tools can delegate directly to enabled agents in an ordinary workspace chat. For example, ask “Have the Claude agent review this change.” A regular model can check only delegations started in the current conversation. You can also use a manual `@` mention or select a managed agent in the model picker.
 
 ### Native subagents and web search
 

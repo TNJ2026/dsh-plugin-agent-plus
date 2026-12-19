@@ -297,10 +297,37 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   assert.equal(c.sessionId, undefined)
   const tools = new Map()
   plugin.registerTools({ effect: fn => fn(), tools: { register: tool => tools.set(tool.name, tool) } })
+  const listFor = async (id, model) => JSON.parse(await tools.get('agent_delegation_targets').execute({}, {
+    agent: { session: services.sessions.get(id), model }, signal: new AbortController().signal,
+  }))
+  for (const id of ['child', 'missing']) assert.equal((await listFor(id)).code, 'DELEGATION_FORBIDDEN')
+  assert.equal((await listFor('ordinary', { current: () => ({ provider: 'agent-plus-agents', model: 'missing' }) })).code,
+    'DELEGATION_FORBIDDEN')
+  services.workspaceRegistry.archivedSessionIds.push('ordinary')
+  assert.equal((await listFor('ordinary')).code, 'DELEGATION_FORBIDDEN')
+  services.workspaceRegistry.archivedSessionIds.pop()
+  services.im = { sessions: { trigger: id => id === 'ordinary' } }
+  assert.equal((await listFor('ordinary')).code, 'DELEGATION_FORBIDDEN')
+  delete services.im
+  b.enabled = false
+  assert.deepEqual((await listFor('ordinary')).targets.map(item => item.id), [a.id, c.id])
+  b.enabled = true
   const run = async (owner, target, parent) => JSON.parse(await tools.get('agent_delegate').execute({
     target_id: target.id, task: 'subtask', request_key: crypto.randomUUID(),
   }, { callId: crypto.randomUUID(), signal: new AbortController().signal, agent: { session: { id: owner.sessionId, header: owner.delegated ? { origin: 'subagent' } : {}, snapshotEvents: () => parent
     ? [{ type: 'user/message', data: { source: { rpcId: parent } } }] : [] } } }))
+  const chat = { sessionId: 'ordinary' }
+  b.enabled = false
+  assert.equal((await run(chat, b)).code, 'DELEGATION_NOT_READY')
+  b.enabled = true
+  const fromChat = await run(chat, b)
+  assert.equal(fromChat.sourceName, '当前对话')
+  const nested = await run(children.get(fromChat.targetSessionId), c)
+  assert.equal(nested.targetId, c.id)
+  assert.equal((await run(children.get(nested.targetSessionId), b)).code, 'DELEGATION_CYCLE')
+  a.deny = ['agent_delegate']
+  assert.equal((await run(a, b)).code, 'DELEGATION_FORBIDDEN')
+  a.deny = []
   const first = await run(a, b)
   assert.equal(first.targetId, b.id)
   const second = await run(children.get(first.targetSessionId), c, first.id)

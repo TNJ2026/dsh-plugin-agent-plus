@@ -986,6 +986,28 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   await services.sessionController.create({ sessionId: ordinaryId, agentPreset: personalPreset, workspaceId: workspace.id })
   const ordinary = agents.get(ordinaryId)
   const ordinaryTargets = await delegate({ action: 'mentions', sessionId: ordinaryId })
+  const listTargets = () => host.runTool(ordinary.session, 'agent_delegation_targets', {})
+  const args = { target_id: recipient.id, task: 'Review the diff', request_key: 'review-diff' }
+  const dispatch = () => host.runTool(ordinary.session, 'agent_delegate', args, randomUUID())
+  assert.ok((await listTargets()).targets.some(item => item.id === recipient.id))
+  const automatic = await dispatch()
+  assert.equal(automatic.native, true)
+  assert.equal(automatic.sourceId, ordinaryTargets.sourceId)
+  assert.equal(automatic.userInitiated, false)
+  assert.equal(deliveries.at(-1).parent.session, ordinary.session)
+  assert.equal(deliveries.at(-1).agentOptions.model, recipient.id)
+  assert.equal((await dispatch()).id, automatic.id)
+  await new Promise(resolve => setImmediate(resolve))
+  const status = current => host.runTool(current, 'agent_delegation_status', { id: automatic.id })
+  assert.equal((await status(ordinary.session)).reply, 'Reviewed')
+  const otherId = randomUUID()
+  await services.sessionController.create({ sessionId: otherId, agentPreset: personalPreset, workspaceId: workspace.id })
+  assert.equal((await status(agents.get(otherId).session)).code, 'DELEGATION_NOT_FOUND')
+  const autoSignal = new AbortController().signal
+  await host.managedStep(ordinary, autoSignal, ordinary.model.current(), [
+    { ...notice, source: { ...notice.source, senderSessionId: automatic.targetSessionId } },
+  ])
+  assert.equal(host.completionContext(ordinary.session, autoSignal), '')
   const ordinaryTask = await delegate({ action: 'mention', sessionId: ordinaryId, sourceId: ordinaryTargets.sourceId,
     targetId: recipient.id, targetSessionId: null, requestKey: randomUUID(), task: 'Calculate 121+87328*2' })
   assert.equal(ordinaryTask.userInitiated, true)
@@ -995,12 +1017,14 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     content: [{ type: 'text', text: 'Its closing message: 174777' }] }
   // Already started children still report their results after disabling delegation.
   await host.request('settings', { key: 'delegation', enabled: false })
+  assert.equal((await dispatch()).code, 'DELEGATION_DISABLED')
+  assert.equal((await status(ordinary.session)).reply, 'Reviewed')
   const ordinarySignal = new AbortController().signal
   await host.managedStep(ordinary, ordinarySignal, ordinary.model.current(), [ordinaryNotice])
   assert.match(host.completionContext(ordinary.session, ordinarySignal), /Calculate 121\+87328\*2/)
   assert.match(host.completionContext(ordinary.session, ordinarySignal), /report its actual result to the user/)
   assert.equal(host.completionContext(parent.session, ordinarySignal), '')
-  assert.equal(deliveries.length, 2)
+  assert.equal(deliveries.length, 3)
 
 })
 
