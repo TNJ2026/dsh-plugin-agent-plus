@@ -73,7 +73,11 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       else runtime = definition
     }, section: definition => { section = definition } },
     on: (event, listener) => {
-      events.set(event, listener)
+      const previous = events.get(event)
+      events.set(event, event === 'agent/created' && previous ? async payload => {
+        await previous(payload)
+        await listener(payload)
+      } : listener)
       return () => events.delete(event)
     },
     logger: { warn: (_message, error) => assert.fail(error) },
@@ -898,25 +902,65 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   await request({ ...toggle, version: resumed.version, enabled: false })
   assert.equal(linked[0].active, true)
 
-  // Listing recipients must not create sessions. The first send initializes both once.
+  // A delegated native child uses the target's role, memory and tool policy,
+  // and the target need not have a primary session.
   const sender = await create('Sender')
-  const recipient = await create('Recipient')
+  const recipient = await request({ action: 'create', name: 'Recipient', role: 'Recipient role', model: null, deny: ['write'] })
+  const source = await request({ action: 'open', id: sender.id })
   const deliveries = []
-  services.sessionController.prompt = async input => deliveries.push(input)
+  const result = Promise.withResolvers()
+  services.sessionController.prompt = async () => assert.fail('regular session prompt is not used')
   services.sessions = { get: id => agents.get(id)?.session, flush: async () => true }
+  services.subagents = { async startActivation(spec) {
+    deliveries.push(spec)
+    const current = session(spec.childId, spec.agentPreset, '', directory)
+    current.header = { ...current.header, origin: 'subagent', parentSession: spec.parent.session.id, delegationDepth: 1 }
+    current.snapshotEvents = () => []
+    const calls = []
+    const child = { session: current, model: { current: () => spec.agentOptions },
+      ctx: { effect: register => register(), tools: { guard: fn => calls.push(fn), restrict: () => () => {} } }, calls }
+    agents.set(current.id, child)
+    sessions.push(current)
+    await host.activate(child)
+    return { childId: current.id, messageId: 'child-task-message', result: result.promise }
+  } }
   const delegate = async data => (await host.request('delegation', data)).json()
   const initialCreates = creates
   const listing = await delegate({ action: 'list', sourceId: sender.id })
   assert.ok(listing.targets.some(item => item.id === recipient.id))
-  assert.equal(creates, initialCreates)
-  const send = (from, to) => delegate({ action: 'send', sourceId: from.id, targetId: to.id,
+  const forward = await delegate({ action: 'send', sourceId: sender.id, targetId: recipient.id,
     requestKey: randomUUID(), task: 'Review this change' })
-  const forward = await send(sender, recipient)
   assert.equal(forward.targetId, recipient.id, JSON.stringify(forward))
-  const reverse = await send(recipient, sender)
-  assert.equal(creates, initialCreates + 2)
-  assert.equal(reverse.targetSessionId, forward.sourceSessionId)
-  assert.deepEqual(deliveries.map(row => row.sessionId), [forward.targetSessionId, forward.sourceSessionId])
+  assert.equal(forward.native, true)
+  assert.equal(forward.sourceSessionId, source.sessionId)
+  assert.equal(creates, initialCreates)
+  assert.equal(workspace.sessionIds.includes(forward.targetSessionId), false)
+  const child = agents.get(forward.targetSessionId)
+  assert.equal(child.calls[0]({ name: 'read' }), undefined)
+  assert.ok(child.calls[0]({ name: 'write' }))
+  const proposal = await host.runTool(child.session, 'memory', { action: 'add', target: 'memory', content: 'delegated-memory-391', on_demand: true })
+  agents.delete(child.session.id)
+  assert.equal((await host.request('approvals', { id: proposal.approvalId, decision: 'approve' })).status, 200)
+  agents.set(child.session.id, child)
+  assert.equal((await host.runTool(child.session, 'memory_search', { query: 'delegated-memory-391' })).results.length, 1)
+  assert.equal((await host.runTool(agents.get(source.sessionId).session, 'memory_search', { query: 'delegated-memory-391' })).results.length, 0)
+  assert.equal(services.agentPlusAgents.ownerOf(child.session.id), undefined)
+  assert.equal(services.agentPlusAgents.delegatedOwnerOf(child.session.id).agentId, recipient.id)
+  await host.request('settings', { key: 'kanban', enabled: true })
+  assert.equal((await host.runTool(child.session, 'kanban_list', {})).error, undefined)
+  await host.request('settings', { key: 'kanban', enabled: false })
+  const childSignal = new AbortController().signal
+  await host.managedStep(child, childSignal, child.model.current(), [
+    { id: 'relay', role: 'user', source: { kind: 'agent-message' }, content: [{ type: 'text', text: 'delegated-memory-391' }] },
+  ])
+  assert.match(host.recallContext(child.session, childSignal), /delegated-memory-391/)
+  result.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'Reviewed' }] })
+  await new Promise(resolve => setImmediate(resolve))
+  const checked = await delegate({ action: 'check', sourceId: sender.id, id: forward.id })
+  assert.equal(checked.status, 'completed')
+  assert.equal(checked.reply, 'Reviewed')
+  assert.equal(deliveries.length, 1)
+
 })
 
 test('interrupted claims are reconciled from durable splices and ignore resumed or canceled input', () => {

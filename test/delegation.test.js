@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { observeDelegation, openAgentDelegation, promptDigest } from '../lib/agent-delegation.js'
+import { delegationTrace, observeDelegation, openAgentDelegation, promptDigest } from '../lib/agent-delegation.js'
 
 const messageId = 'delegate-message'
 const requestId = 'request-key'
@@ -22,6 +22,27 @@ test('delegation status follows its durable message through the destination turn
   assert.deepEqual(observeDelegation([insert, turn, claim, input, ...context, assistant, completed], requestId), {
     status: 'completed', messageId, turn: 4, endReason: 'completed', reply: 'Final result.',
   })
+})
+
+test('conversation trace shows only attributed assistant text and tool outcomes', () => {
+  const prefix = [insert, turn, claim, input]
+  const tool = event('assistant/message', { turn: 4, message: { content: [
+    { type: 'thinking', text: 'private reasoning' }, { type: 'text', text: 'Checking files.' },
+    { type: 'tool-call', id: 'call', name: 'read', arguments: 'private arguments' },
+  ] } })
+  const result = event('tool/result', { turn: 4, message: { toolCallId: 'call', isError: false } })
+  assert.deepEqual(delegationTrace([...prefix, tool], requestId).items, [
+    { kind: 'text', text: 'Checking files.' }, { kind: 'tool', name: 'read', status: 'running' },
+  ])
+  const later = event('assistant/message', { turn: 5, message: { content: [{ type: 'text', text: 'Unrelated' }] } })
+  assert.deepEqual(delegationTrace([...prefix, ...context, tool, result, assistant, completed, later], requestId).items, [
+    { kind: 'text', text: 'Checking files.' }, { kind: 'tool', name: 'read', status: 'completed' },
+    { kind: 'text', text: 'Final result.' },
+  ])
+  const mixed = event('user/message', { id: 'other', source: { kind: 'user' } })
+  assert.deepEqual(delegationTrace([...prefix, mixed, tool, result], requestId), { items: [], mixed: true })
+  assert.deepEqual(delegationTrace([...prefix, tool], requestId, promptDigest('different')), { items: [], mixed: true })
+  assert.deepEqual(delegationTrace([insert], requestId).items, [])
 })
 
 test('mixed input, failed turns, and canceled inputs do not publish an unattributed reply', () => {
@@ -96,8 +117,10 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
   assert.equal(denied.code, 'DELEGATION_DISABLED')
   assert.equal(sends, 0)
   enabled = true
-  const task = await api({ action: 'send', targetId, requestKey: 'demo', task: 'demo' })
-  assert.equal(task.status, 'unknown')
+  const task = { id: 'legacy-task', replyId: 'legacy-reply', sourceId, targetId,
+    sourceName: 'source', targetName: 'target', sourceSessionId: sourceId, targetSessionId: targetId,
+    task: 'demo', createdAt: 1000, status: 'unknown', checks: 1 }
+  records.set(task.id, task)
   const receipt = { ...records.get(task.id), id: 'second', status: 'completed', returnStatus: 'unknown',
     replyId: 'reply-2', checks: undefined, nextCheckAt: undefined }
   records.set(receipt.id, receipt)
@@ -118,7 +141,7 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
     ({ ...inbound, id: rpcId, source: { kind: 'user', rpcId } })) }))
   assert.equal((await api({ action: 'check', id: task.id })).status, 'queued')
   assert.equal((await api({ action: 'check', id: receipt.id })).returnStatus, 'delivered')
-  assert.equal(sends, 1)
+  assert.equal(sends, 0)
 })
 
 test('chat mentions and mutual delegation work by default, recheck bindings and deduplicate submissions', async t => {
@@ -126,28 +149,63 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const a = agent('primary')
   const b = agent('target')
   const agents = [a, b]
+  const children = new Map()
   const managed = {
+    async reserveDelegatedChild(targetId, id, parent) {
+      children.set(id, { ...agents.find(agent => agent.id === targetId), sessionId: id, phase: 'ready', delegated: true, child: true, parent: parent.session.id })
+    },
+    delegatedOwner: session => children.get(session.id),
+    effective: id => children.get(id) ?? managed.bySession(id),
     list: () => agents,
     get: id => agents.find(item => item.id === id),
     bySession: id => id === 'aux' ? { ...a, sessionId: id, auxiliaryBinding: true } : agents.find(item => item.sessionId === id),
   }
   const workspace = { sessionIds: ['primary', 'target', 'aux', 'ordinary', 'child'] }
   const sends = []
+  const logs = new Map()
+  const savedRequests = new Map()
+  const eventsOf = id => {
+    if (!logs.has(id)) logs.set(id, [])
+    return logs.get(id)
+  }
   const services = {
-    sessions: { get: id => ({ header: id === 'child' ? { origin: 'subagent' } : {}, snapshotEvents: () => [] }), flush: async () => true },
+    sessions: { get: id => ({ id, header: id === 'child' || children.has(id) ? { origin: 'subagent' } : {}, snapshotEvents: () => eventsOf(id) }), flush: async () => true },
     workspaceRegistry: { list: () => [workspace], archivedSessionIds: [] },
-    sessionController: { prompt: async input => sends.push(input) },
+    sessionController: { prompt: async () => assert.fail('native delegations must not prompt a regular session'), resolveAgent: async id => ({ agent: { session: { id } } }) },
+    subagents: { async startActivation(spec) {
+      assert.equal(spec.provider, 'spawn')
+      assert.equal(spec.delivery, 'parent')
+      assert.equal(spec.agentOptions.provider, 'agent-plus-agents')
+      assert.equal(spec.agentOptions.model, children.get(spec.childId).id)
+      assert.equal(spec.parent.session.id, children.get(spec.childId).parent)
+      sends.push(spec)
+      return { childId: spec.childId, messageId: 'native-' + spec.childId, result: new Promise(() => {}) }
+    } },
   }
   const ctx = {
     get: name => services[name], logger: { warn() {} },
     storageDomain: { open: spec => ({ close() {}, table(name) {
-      const table = new Map()
+      const table = name === 'requests' ? savedRequests : new Map()
       return { get: id => table.get(id), entries: () => table.entries(),
         put: (id, value) => table.set(id, spec.tables[name].valueSchema.parse(value)) }
     } }) },
   }
   const plugin = await openAgentDelegation(ctx, managed)
   t.after(() => plugin.close())
+  let command, commandRuns = 0
+  const unregisterCommand = plugin.registerCommands({
+    register: definition => { command = definition; return () => { command = undefined } },
+    async execute(agent, line, attachments, signal) {
+      assert.ok(line.startsWith('/agent-plus-delegate '))
+      assert.deepEqual(attachments, [])
+      const commandId = 'command-' + ++commandRuns
+      eventsOf(agent.session.id).push(event('command/run', { commandId, name: 'agent-plus-delegate' }))
+      const result = await command.handler({ commandId, agent, rawInput: line.slice(line.indexOf(' ')), signal })
+      eventsOf(agent.session.id).push(event('command/done', { commandId, kind: result.kind }))
+      return { commandId, result }
+    },
+  })
+  t.after(unregisterCommand)
   let fetch
   plugin.registerRoute({ logger: { warn: (...args) => assert.fail(args.join(' ')) },
     connection: { fetch: { register: route => { fetch = route.fetch } } } })
@@ -165,12 +223,21 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   b.enabled = false
   assert.equal((await api(task)).code, 'DELEGATION_NOT_READY')
   b.enabled = true
-  assert.equal((await api({ ...task, targetSessionId: 'previous' })).code, 'DELEGATION_CHANGED')
   assert.equal((await api({ ...task, sessionId: 'aux' })).code, 'DELEGATION_CHANGED')
   assert.equal(sends.length, 0)
-  const result = await api(task)
+  const result = await api({ ...task, targetSessionId: 'previous' })
   assert.equal(result.sourceSessionId, 'ordinary')
+  assert.ok(result.sourceCommandId)
+  const recordedCommands = commandRuns
   assert.equal((await api(task)).id, result.id)
+  assert.equal(commandRuns, recordedCommands)
+  const card = (sessionId, anchor, anchorId) => api({ action: 'historyCard', sessionId, anchor, anchorId })
+  assert.equal((await card('ordinary', 'command', result.sourceCommandId)).item.id, result.id)
+  assert.equal((await card('aux', 'command', result.sourceCommandId)).item, null)
+  assert.deepEqual(await card('ordinary', 'receipt', savedRequests.get(result.id).replyId),
+    { item: null, receiptKnown: true }, 'new command cards do not reappear at the result receipt')
+  assert.deepEqual(await card('aux', 'receipt', savedRequests.get(result.id).replyId),
+    { item: null, receiptKnown: false }, 'a receipt without a record in this conversation must remain accessible')
   assert.equal(sends.length, 1)
   assert.equal((await targets('aux')).targets[0].id, b.id)
   const aux = { ...task, sessionId: 'aux', sourceId: a.id, requestKey: crypto.randomUUID() }
@@ -181,34 +248,56 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   assert.equal(sends.length, 2)
   const send = (from, to) => api({ action: 'send', sourceId: from.id, targetId: to.id, task: 'test', requestKey: crypto.randomUUID() })
   assert.equal((await send(a, a)).code, 'DELEGATION_SELF')
-  assert.equal((await send(a, b)).targetSessionId, b.sessionId)
-  assert.equal((await send(b, a)).targetSessionId, a.sessionId)
+  const legacyRequestKey = crypto.randomUUID()
+  const legacyTask = await api({ action: 'send', sourceId: a.id, targetId: b.id, task: 'legacy', requestKey: legacyRequestKey })
+  eventsOf(a.sessionId).push(event('tool/call', { name: 'agent_delegate', callId: 'legacy-call', arguments: JSON.stringify({ target_id: b.id, task: 'legacy', request_key: legacyRequestKey }) }))
+  eventsOf(a.sessionId).push(event('tool/call', { name: 'agent_delegate', callId: 'legacy-retry', arguments: JSON.stringify({ target_id: b.id, task: 'legacy', request_key: legacyRequestKey }) }))
+  assert.notEqual(legacyTask.targetSessionId, b.sessionId)
+  assert.equal(legacyTask.native, true)
+  assert.equal((await card(a.sessionId, 'tool', 'legacy-call')).item.id, legacyTask.id)
+  assert.equal((await card(a.sessionId, 'tool', 'legacy-retry')).item, null)
+  assert.deepEqual(await card(a.sessionId, 'receipt', savedRequests.get(legacyTask.id).replyId), {item: null, receiptKnown: true})
+  const legacyManual = await send(b, a)
+  assert.notEqual(legacyManual.targetSessionId, a.sessionId)
+  const legacyReceipt = await card(b.sessionId, 'receipt', savedRequests.get(legacyManual.id).replyId)
+  assert.equal(legacyReceipt.item.id, legacyManual.id)
+  assert.equal(legacyReceipt.receiptKnown, true)
   const c = { id: crypto.randomUUID(), name: 'C', enabled: true }
   agents.push(c)
-  managed.openPrimary = async id => {
-    assert.equal(id, c.id)
-    Object.assign(c, { sessionId: 'third', phase: 'ready' })
-  }
+  managed.openPrimary = async () => assert.fail('must not create a regular target session')
   const fresh = (await targets('ordinary')).targets.find(t => t.id === c.id)
   assert.equal(fresh.sessionId, null)
-  assert.equal((await api({ ...task, requestKey: crypto.randomUUID(), targetId: c.id, targetSessionId: null })).targetSessionId, 'third')
+  assert.equal((await api({ ...task, requestKey: crypto.randomUUID(), targetId: c.id, targetSessionId: null })).native, true)
+  assert.equal(c.sessionId, undefined)
   const tools = new Map()
   plugin.registerTools({ effect: fn => fn(), tools: { register: tool => tools.set(tool.name, tool) } })
   const run = async (owner, target, parent) => JSON.parse(await tools.get('agent_delegate').execute({
     target_id: target.id, task: 'subtask', request_key: crypto.randomUUID(),
-  }, { signal: new AbortController().signal, agent: { session: { id: owner.sessionId, snapshotEvents: () => parent
+  }, { callId: crypto.randomUUID(), signal: new AbortController().signal, agent: { session: { id: owner.sessionId, header: owner.delegated ? { origin: 'subagent' } : {}, snapshotEvents: () => parent
     ? [{ type: 'user/message', data: { source: { rpcId: parent } } }] : [] } } }))
   const first = await run(a, b)
   assert.equal(first.targetId, b.id)
-  const second = await run(b, c, first.id)
+  const second = await run(children.get(first.targetSessionId), c, first.id)
   assert.equal(second.targetId, c.id)
-  assert.equal((await run(c, a, second.id)).code, 'DELEGATION_CYCLE')
-  assert.equal((await run(b, a, first.id)).code, 'DELEGATION_CYCLE')
+  assert.equal((await run(children.get(second.targetSessionId), a, second.id)).code, 'DELEGATION_CYCLE')
+  assert.equal((await run(children.get(first.targetSessionId), a, first.id)).code, 'DELEGATION_CYCLE')
   assert.equal((await run(b, a, 'delegate-reply-' + crypto.randomUUID())).code, 'DELEGATION_RECEIPT')
   assert.equal((await run(b, a)).targetId, a.id)
   const direct = { ...a, sessionId: 'ordinary', direct: true }
-  managed.effective = id => id === 'ordinary' ? direct : managed.bySession(id)
-  assert.equal((await run(direct, b)).sourceSessionId, 'ordinary')
+  managed.effective = id => id === 'ordinary' ? direct : children.get(id) ?? managed.bySession(id)
+  const fromTool = await run(direct, b)
+  assert.equal(fromTool.sourceSessionId, 'ordinary')
+  assert.ok(fromTool.sourceCallId)
+  assert.equal((await card('ordinary', 'tool', fromTool.sourceCallId)).item.id, fromTool.id)
+  assert.equal((await card('aux', 'tool', fromTool.sourceCallId)).item, null)
+  assert.equal((await card('ordinary', 'receipt', savedRequests.get(fromTool.id).replyId)).item, null)
+  const conversation = await api({ action: 'conversation', sessionId: 'ordinary' })
+  assert.ok(conversation.items.some(item => item.id === result.id), 'manual task belongs to its originating conversation')
+  assert.ok(conversation.items.some(item => item.id === fromTool.id), 'tool task belongs to the same conversation')
+  assert.ok(conversation.items.every(item => item.sourceSessionId === 'ordinary'))
+  assert.equal((await api({ action: 'trace', sessionId: 'aux', id: fromTool.id })).code, 'DELEGATION_NOT_FOUND')
+  assert.equal((await api({ action: 'conversation', sessionId: 'missing' })).code, 'SESSION_NOT_FOUND')
+  assert.deepEqual((await api({ action: 'trace', sessionId: 'ordinary', id: fromTool.id })).items, [])
   assert.deepEqual((await targets('ordinary')).targets.map(t => t.id), [b.id, c.id])
   workspace.id = 'first'
   const originalSessions = workspace.sessionIds
@@ -227,10 +316,21 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   managed.bySession = id => id === execution?.sessionId ? execution : beforeBySession(id)
   const cross = await targets('ordinary')
   const delegated = await api({ ...task, sourceId: cross.sourceId, requestKey: crypto.randomUUID() })
-  assert.equal(delegated.targetSessionId, 'cross-project')
+  assert.notEqual(delegated.targetSessionId, 'cross-project')
+  assert.equal(delegated.native, true)
+  assert.equal(execution, undefined)
   assert.equal(b.sessionId, 'target')
   workspace.sessionIds = originalSessions
   services.workspaceRegistry.list = () => [workspace]
+  const startChild = services.subagents.startActivation
+  let failures = 0
+  services.subagents.startActivation = async () => { failures++; throw new Error('capacity exceeded') }
+  const rejectedTask = { ...task, requestKey: crypto.randomUUID(), sourceId: cross.sourceId }
+  const rejected = await api(rejectedTask)
+  assert.equal(rejected.status, 'failed')
+  assert.equal((await api(rejectedTask)).id, rejected.id)
+  assert.equal(failures, 1)
+  services.subagents.startActivation = startChild
   c.archived = true
   services.workspaceRegistry.archivedSessionIds.push('target')
   assert.deepEqual((await targets('aux')).targets.map(t => t.id), [b.id])

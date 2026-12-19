@@ -36,7 +36,7 @@ async function setup(t) {
   const ctx = {
     get: key => services[key],
     inject: (_, register) => register({ llm }),
-    storageDomain: { open: () => ({ table: () => rows, close() {} }) },
+    storageDomain: { open: () => ({ table: () => ({ get: id => rows.get(id), entries: () => rows.entries(), put: (id, row) => rows.set(id, row) }), close() {} }) },
   }
   const managed = await openManagedAgents(ctx)
   t.after(() => managed.close())
@@ -178,4 +178,41 @@ test('fixed child ownership fails closed on missing, cyclic or cross-workspace a
   assert.equal(h.managed.childOwner(await child('missing-child', 'missing')), undefined)
   h.workspace.sessionIds = []
   assert.equal(h.managed.childOwner(valid), undefined)
+})
+
+test('explicit delegation binds a native child to the target identity with live permissions', async t => {
+  const h = await setup(t)
+  const parentIdentity = { ...h.item, id: 'parent', deny: ['read'], model: { provider: 'native', model: 'parent-model' } }
+  h.rows.set(parentIdentity.id, parentIdentity)
+  h.bridge.capture(h.signal, h.source, parentIdentity.id, 'parent role')
+  await h.managed.reserveDelegatedChild(h.item.id, 'delegated', h.source)
+  const child = { session: { id: 'delegated', header: { origin: 'subagent', parentSession: 'chat', cwd: '/current' } }, ctx: h.source.ctx }
+  h.services.sessions = new Map([['chat', h.source.session], ['delegated', child.session]])
+  await h.managed.activated(child)
+  const owner = h.managed.childOwner(child.session)
+  assert.equal(owner.id, h.item.id)
+  assert.equal(owner.delegated, true)
+  assert.equal(h.managed.effective('delegated').id, h.item.id)
+  assert.equal(h.managed.bySession('delegated'), undefined)
+  assert.equal(h.managed.validReady(child.session, owner), true)
+  const guard = h.guards.at(-1)
+  assert.equal(guard({ name: 'read' }), undefined)
+  assert.equal(guard({ name: 'memory_search' }), undefined)
+  assert.equal(guard({ name: 'agent_delegate' }), undefined)
+  assert.ok(guard({ name: 'write' }))
+  assert.ok(guard({ name: 'mcp__demo__f' }))
+  assert.throws(() => h.bridge.capture(h.signal, child, parentIdentity.id, 'parent role'), /普通工作区/)
+  h.bridge.capture(h.signal, child, h.item.id, 'target role and memory')
+  await h.run({ sessionId: child.session.id })
+  assert.equal(h.calls[0].model, 'pro')
+  assert.equal(h.calls[0].reasoningEffort, 'high')
+  assert.deepEqual(h.calls[0].messages[0].content.map(c => c.text), ['host', 'target role and memory'])
+  assert.deepEqual(h.calls[0].tools.map(tool => tool.name), ['read'])
+  const saved = h.rows.get(h.item.id)
+  h.rows.set(h.item.id, { ...saved, deny: [...saved.deny, 'read'] })
+  assert.ok(guard({ name: 'read' }))
+  h.rows.set(h.item.id, { ...saved, enabled: false })
+  assert.ok(guard({ name: 'memory_search' }))
+  assert.equal(h.managed.childOwner(child.session), undefined)
+  await assert.rejects(h.run({ sessionId: child.session.id }), /配置已变化|已停用/)
 })

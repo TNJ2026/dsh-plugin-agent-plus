@@ -205,7 +205,7 @@ Disabling an agent keeps its tasks running unless you choose to pause them. When
 
 Each agent has its own memory. The Memory tab in agent details lets you edit that agent’s global memory directly in one text field. Separate distinct entries with a line containing `§`. Agent-proposed additions and replacements continue through the approval flow. Use the sidebar Memory page for per-entry settings and workspace memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** (下次请求应用角色与记忆) in the conversation’s **Personal Context** (个人上下文) tab. If you disable an agent, you can still open its primary conversation from the workspace and search approved memory. Re-enable it to submit new proposals.
 
-Primary conversations can receive agent delegations in their own workspace. Delegations from other workspaces and Kanban runs use separate task conversations by default. Kanban also supports selecting an existing conversation. These conversations share the agent’s approved global memory and recall workspace memory for their own workspace. The agent can search its own history with `agent_session_search`.
+Delegations run through native DSH subagents. Kanban runs use separate task conversations by default and also support selecting an existing conversation. Agents use their own approved global memory and recall workspace memory for their current workspace. The agent can search its own history with `agent_session_search`.
 
 Memory and conversation searches are scoped to each agent. Agents in the same workspace share file and terminal access. See the [managed agents design notes in Chinese](docs/managed-agents-plan.zh.md).
 
@@ -221,25 +221,25 @@ Native models can see the current conversation history, including earlier replie
 
 The agent badge shows the name and conversation type. Click it to open the agent's settings. Once a conversation has messages, hover over its sidebar avatar to see the same details.
 
-To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient works in the originating workspace, reusing its primary conversation there or opening a task conversation. The result returns to the originating conversation.
+To delegate a text task, type `@` at the start of the message, choose an agent from **委派给智能体**, enter the task, and send. The recipient runs as a native DSH subagent of the current conversation, using its configured model, role, memory and tool settings. Follow progress and results in DSH’s native subagent panel.
 
 Ordinary chats support manual mentions by default. A regular model does not gain delegation tools. Selecting an agent in the model picker lets that agent delegate from the current conversation when its runtime supports DSH tools.
 
 ### Native subagents and web search
 
-Starting in 0.31.1, Codex, Claude Code and Antigravity agents can use DSH’s `subagent` tool. With the default inherited model, each child runs in a separate CLI thread in the same workspace and inherits the parent’s role and DSH bridge restrictions. The plugin does not inject the parent’s user profile or memory into the child. Disabling the owner or invalidating the parent binding stops further CLI calls.
+When using DSH’s native `subagent` tool directly, Codex, Claude Code and Antigravity agents can use DSH’s `subagent` tool. With the default inherited model, each child runs in a separate CLI thread in the same workspace and inherits the parent’s role and DSH bridge restrictions. The plugin does not inject the parent’s user profile or memory into the child. Disabling the owner or invalidating the parent binding stops further CLI calls.
 
 The web search toggle under **Tool settings** controls access. If search is unavailable, the panel identifies the affected conversation types. Check the provider and credentials in DSH’s web search settings. DSH 0.3.0-rc.1 defaults to `deepseek-search-api` for external CLI routes. Signing in to a CLI alone does not configure search. The `web_fetch` tool works independently.
 
 ### Delegate work between agents
 
-Agents can delegate to each other without configuring permissions. Earlier recipient lists no longer apply. Agent Plus prepares the required execution conversation on the first send. Browsing the list creates no conversations.
+Agents can delegate to each other without configuring permissions. Earlier recipient lists no longer apply. Sending a task starts a native child of the originating conversation. The target does not need to have a primary conversation.
 
 The model can list available targets with `agent_delegation_targets`, submit a task with `agent_delegate`, and check progress with `agent_delegation_status`.
 
-A final reply attributable to the task goes back to the originating conversation. Only the status returns if the queued task was edited, other input was mixed in, or execution failed. For uncertain delivery or acknowledgment, the plugin checks again after intervals of 1, 2, 4, 8, 16, and 32 seconds.
+DSH manages native child execution and result delivery. Agent Plus retains delegation records and request identifiers, and checks durable session events when the outcome is uncertain.
 
-An agent may delegate subtasks to a third agent. The same task cannot return to an earlier agent in the chain. Receipts cannot trigger new delegations. Turns that receive tasks or results cannot submit memory proposals and are excluded from memory and skill review. Delegated messages are excluded from user quotations.
+When DSH’s subagent depth limit permits, an agent may delegate subtasks to a third agent. The same task cannot return to an earlier agent in the chain. The target can search its own memory and propose memory changes for approval.
 
 ### Companion plugins
 

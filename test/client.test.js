@@ -271,7 +271,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   const { createRoot } = await import('react-dom/client')
   const mount = document.getElementById('root')
   const root = createRoot(mount)
-  let view, dispose, memoryPage, settingsPage, selectedPanel, provider
+  let view, dispose, memoryPage, settingsPage, selectedPanel, provider, openedSession, delegationDefinition
   const slots = new Map()
   t.after(async () => {
     await React.act(async () => root.unmount())
@@ -282,8 +282,11 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     delete globalThis.IS_REACT_ACT_ENVIRONMENT
   })
   window.__ModuleLoader__ = { load({ factory }) {
-    dispose = factory(() => React).apply({
-      uiWorkspace: { openSession: () => assert.fail("unexpected session switch") },
+    const entry = factory(() => React)
+    assert.ok(entry.inject.includes('uiConversation'), 'the native history service must be declared in client inject')
+    dispose = entry.apply({
+      uiWorkspace: { openSession: id => { openedSession = id } },
+      uiConversation: { events: { register: definition => { delegationDefinition = definition; return () => {} } } },
       layout: { selectPanel: id => { selectedPanel = id } },
       inputTriggers: { registerSource: source => { provider = source; return () => { provider = null } } },
       get(name) {
@@ -348,6 +351,17 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
         calls.push(op)
         return Response.json({ status: 'queued' })
       }
+      if (op.action === 'historyCard' && op.sessionId === 'native-aux') return Response.json({
+        item: op.anchor === 'receipt' ? null : { id: op.anchorId, native: true, targetName: '目标智能体',
+          targetSessionId: 'native-child', status: 'running', messageId: 'native-message' },
+        ...(op.anchor === 'receipt' && { receiptKnown: true }),
+      })
+      if (op.action === 'historyCard') return Response.json({ ...(op.anchor === 'receipt' && { receiptKnown: op.sessionId === 'aux' }), item: op.sessionId !== 'aux' ? null :
+        op.anchor === 'command' && op.anchorId === 'manual-command' ?
+          { id: 'manual', task: '手动任务', targetName: '研究助手', targetSessionId: 'fixed', status: 'running' } :
+        op.anchor === 'tool' && op.anchorId === 'delegate-call' ?
+          { id: 'tool', task: '智能体指派任务', targetName: '日报助手', targetSessionId: 'other', status: 'completed', reply: '## 任务完成结果\n\n- **通过**\n- [报告](https://example.com)' } : null })
+      if (op.action === 'trace') return Response.json({ items: [{ kind: 'tool', name: 'read', status: 'completed' }, { kind: 'text', text: '**读取完成**\n\n~~~js\nconsole.log(1)\n~~~' }] })
       polls++
       return Response.json({ items: [], enabled: true, targets: [{ id: 'two', name: '写作助手' }] })
     }
@@ -361,7 +375,17 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     return Response.json(item)
   }
   new Function('window', 'document', 'fetch', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(window, document, fetch)
-  const renderSlot = (name, sessionId) => React.act(async () => root.render(React.createElement(slots.get(name), { sessionId })))
+  const markdownCalls = []
+  const renderFactorySlot = (name, props, options) => {
+    assert.equal(name, 'conversation.chat.reasoning.content')
+    assert.equal(props.running, false)
+    assert.ok(options.fallback)
+    markdownCalls.push(props.text)
+    return React.createElement('div', { 'data-native-markdown': true }, props.text)
+  }
+  const renderSlot = (name, sessionId) => React.act(async () => root.render(React.createElement(slots.get(name), {
+    sessionId, ...(legacy ? {} : { renderFactorySlot }),
+  })))
   assert.equal(slots.has('conversation.hero.frame'), false, 'new chats have no floating agent picker')
   await renderSlot('conversation.hero.options', 'blank')
   assert.equal(mount.childElementCount, 0, 'allocated blank chats have no agent picker')
@@ -380,6 +404,66 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal((await claim.submit('测试')).kind, 'success')
   assert.equal(calls.at(-1).sessionId, 'aux')
   assert.equal(calls.at(-1).targetSessionId, 'fixed')
+  assert.equal(slots.has('conversation.input.dock'), false, 'delegation no longer owns an input dock')
+  const callEvent = { type: 'tool/call', seq: 21, data: { name: 'agent_delegate', callId: 'delegate-call' } }
+  const callMatch = { ...delegationDefinition.match(callEvent), event: callEvent }
+  const state = delegationDefinition.start({}, callMatch)
+  const toolNode = delegationDefinition.buildViewNode({ key: 'tool', id: callMatch.id, state: delegationDefinition.update({ state }), start: { location: { kind: 'unresolved' } } })
+  assert.equal(toolNode.anchorSeq, 21.1)
+  assert.equal(toolNode.data.anchorId, 'delegate-call')
+  assert.equal(toolNode.data.pending, false)
+  assert.equal(toolNode.groupTree, 'turn', 'delegation cards remain visible when completed process rows fold')
+  const commandEvent = { type: 'command/run', seq: 10, data: { name: 'agent-plus-delegate', commandId: 'manual-command' } }
+  const commandMatch = { ...delegationDefinition.match(commandEvent), event: commandEvent }
+  const commandState = delegationDefinition.start({}, commandMatch)
+  const commandNode = delegationDefinition.buildViewNode({ key: 'command', id: commandMatch.id,
+    state: delegationDefinition.update({ state: commandState }, { event: { type: 'command/done', data: { kind: 'success' } } }) })
+  assert.equal(commandNode.anchorSeq, 10.1)
+  assert.equal(commandNode.data.anchorId, 'manual-command')
+  assert.equal(slots.get('conversation.chat.commandview')(), null, 'native command result row is replaced by the dedicated card')
+  const receiptText = '[Agent delegation receipt]\nReport the outcome to the user.\n{ "status": "completed" }'
+  const receipt = { type: 'user/message', seq: 30, data: { source: { kind: 'user', rpcId: 'delegate-reply-12345678-1234-1234-1234-123456789012' },
+    content: [{ type: 'text', text: receiptText }] } }
+  const receiptMatch = { ...delegationDefinition.match(receipt), event: receipt }
+  const receiptNode = delegationDefinition.buildViewNode({ key: 'receipt', id: receiptMatch.id, state: delegationDefinition.start({}, receiptMatch) })
+  assert.equal(receiptMatch.exclusive, true, 'suppress the native receipt message without touching the session log')
+  assert.equal(receiptNode.anchorSeq, 30)
+  assert.equal(receiptNode.data.receiptText, receiptText)
+  assert.equal(delegationDefinition.match({ ...receipt, data: { ...receipt.data, content: [{ type: 'text', text: '普通用户消息' }] } }), null)
+  const renderHistory = (sessionId) => React.act(async () => root.render(React.createElement(React.Fragment, null,
+    React.createElement(slots.get('conversation.chat.node'), { sessionId, node: commandNode, ...(legacy ? {} : { renderFactorySlot }) }),
+    React.createElement('div', null, '普通会话消息'),
+    React.createElement(slots.get('conversation.chat.node'), { sessionId, node: toolNode, ...(legacy ? {} : { renderFactorySlot }) }),
+    React.createElement(slots.get('conversation.chat.node'), { sessionId, node: receiptNode, ...(legacy ? {} : { renderFactorySlot }) }),
+  )))
+  await renderHistory('aux')
+  assert.equal(mount.querySelectorAll('[aria-label="委派任务"]').length, 2)
+  assert.doesNotMatch(mount.textContent, /Agent delegation receipt/, 'known receipt has no raw presentation')
+  assert.match(mount.textContent, /手动任务.*普通会话消息.*智能体指派任务/s)
+  assert.match(mount.textContent, /执行中.*手动任务/)
+  assert.match(mount.textContent, /已完成.*智能体指派任务.*任务完成结果/s)
+  await React.act(async () => mount.querySelector('button[aria-expanded]').click())
+  assert.match(mount.textContent, /工具 · read · 已完成/)
+  assert.match(mount.textContent, /读取完成/)
+  assert.equal(markdownCalls.length > 0, !legacy)
+  if (!legacy) assert.ok(markdownCalls.includes('**读取完成**\n\n~~~js\nconsole.log(1)\n~~~'))
+  await React.act(async () => mount.querySelector('button[aria-label="展开委派任务 日报助手"]').click())
+  const finalResult = mount.querySelector('[aria-label="委派任务详情 · 日报助手"]')
+  assert.match(finalResult.textContent, /任务完成结果/)
+  assert.equal(Boolean(finalResult.querySelector('[data-native-markdown]')), !legacy)
+  if (!legacy) assert.ok(markdownCalls.includes('## 任务完成结果\n\n- **通过**\n- [报告](https://example.com)'))
+  const details = mount.querySelector('[aria-label="委派任务详情 · 研究助手"]')
+  assert.equal(details.parentElement.style.borderRadius, 'var(--dsw-radius-lg, 16px)')
+  assert.equal(details.style.maxHeight, '', 'expanded history content flows with the transcript')
+  assert.match(details.style.gridTemplateColumns, /^minmax\(0(?:px)?, 1fr\)$/)
+  await React.act(async () => [...mount.querySelectorAll('button')].find(button => button.textContent === '打开会话').click())
+  assert.equal(openedSession, 'fixed')
+  await renderHistory('native-aux')
+  assert.equal(mount.querySelectorAll('[aria-label="委派任务"]').length, 0, 'native children are displayed by the host catalog')
+  assert.equal(mount.textContent, '普通会话消息')
+  await renderHistory('blank')
+  assert.equal(mount.querySelectorAll('[aria-label="委派任务"]').length, 0)
+  assert.match(mount.querySelector('details summary').textContent, /委派回执（原始记录）/)
   calls.length = 0
   await React.act(async () => root.render(React.createElement(view)))
   const click = async label => React.act(async () => {
@@ -513,12 +597,15 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     backendSelect.value = value
     backendSelect.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
+  const nativeAccess = () => [...mount.querySelectorAll('label')].find(label => label.textContent === '允许 CLI 原生全权限')?.control
+  assert.equal(nativeAccess(), undefined)
   assert.equal(modelSelect().options.length, 5)
   assert.deepEqual([...modelSelect().querySelectorAll('optgroup')].map(group => group.label), ['Provider a · a', 'Provider b · b'])
   assert.deepEqual([...modelSelect().querySelectorAll('optgroup option')].map(option => option.textContent),
     ['Basic', 'Plus', 'Basic', 'Plus'])
   assert.match(models.textContent, /Offline/)
   await chooseBackend('agent-plus-codex')
+  assert.equal(nativeAccess().checked, true)
   assert.match(models.textContent, /Cached Codex/)
   await click('重新连接 Codex')
   assert.doesNotMatch(models.textContent, /Cached Codex/)
@@ -526,12 +613,14 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await chooseModel('agent-plus-codex', 'test-model')
   assert.match(models.querySelector('summary').textContent, /Codex App Server \/ Codex Test/)
   await chooseBackend('agent-plus-claude')
+  assert.equal(nativeAccess().checked, true)
   await click('连接 Claude')
   assert.doesNotMatch(models.textContent, /ChatGPT ·/)
   await chooseModel('agent-plus-claude', 'sonnet')
   assert.match(models.querySelector('summary').textContent, /Claude Code \/ Sonnet Test/)
   assert.equal(reasoning().options[1].value, 'low')
   await chooseBackend('agent-plus-antigravity')
+  assert.equal(nativeAccess().checked, true)
   await click('连接 Antigravity')
   await chooseModel('agent-plus-antigravity', 'gemini-test-low')
   assert.match(models.querySelector('summary').textContent, /Antigravity \/ Gemini/)
@@ -539,6 +628,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await chooseBackend('agent-plus-codex')
   assert.match(models.textContent, /ChatGPT · 1 个模型/)
   await chooseBackend('')
+  assert.equal(nativeAccess(), undefined)
   assert.equal(models.querySelector('input[type=search]'), null)
   await click('刷新')
   assert.equal(modelSelect().querySelectorAll('optgroup option').length, 4)
@@ -564,7 +654,13 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(calls.findLast(entry => entry.action === 'edit').resetModel, true)
   assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'full')
   await click('工具设置')
-  const nativeAccess = () => [...mount.querySelectorAll('label')].find(label => label.textContent === '允许 CLI 原生全权限').control
+  assert.equal(nativeAccess(), undefined)
+  await click('基本信息')
+  await chooseBackend('agent-plus-codex')
+  await click('重新连接 Codex')
+  await chooseModel('agent-plus-codex', 'test-model')
+  await click('保存')
+  await click('工具设置')
   assert.equal(nativeAccess().checked, true)
   await React.act(async () => nativeAccess().click())
   await click('保存')
@@ -587,7 +683,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
   await click('关闭面板')
   await click('新建智能体')
-  assert.equal(nativeAccess().checked, true)
+  assert.equal(nativeAccess(), undefined)
   assert.equal(mount.querySelector('.ag-form textarea').labels[0].firstChild.textContent, '描述')
   assert.equal(mount.querySelector('.ag-form input').value, '')
   assert.equal(mount.querySelector('button[type=submit]').disabled, true)
