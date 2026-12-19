@@ -359,6 +359,23 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   assert.equal((await api(rejectedTask)).id, rejected.id)
   assert.equal(failures, 1)
   services.subagents.startActivation = startChild
+  const opens = []
+  managed.openPrimary = async id => {
+    opens.push(id)
+    if (opens.length === 1) throw new Error('workspace unavailable')
+    agents[agents.indexOf(c)] = { ...c, sessionId: 'new-primary', phase: 'ready' }
+    workspace.sessionIds.push('new-primary')
+  }
+  c.enabled = false
+  assert.equal((await send(c, b)).code, 'DELEGATION_NOT_READY')
+  assert.deepEqual(opens, [])
+  c.enabled = true
+  assert.equal((await send(c, b)).code, 'DELEGATION_NOT_READY')
+  assert.equal((await send(c, b)).sourceSessionId, 'new-primary')
+  assert.equal(sends.at(-1).parent.session.id, 'new-primary')
+  assert.equal((await send(c, b)).status, 'queued')
+  assert.deepEqual(opens, [c.id, c.id])
+  agents[agents.findIndex(item => item.id === c.id)] = c
   c.archived = true
   services.workspaceRegistry.archivedSessionIds.push('target')
   assert.deepEqual((await targets('aux')).targets.map(t => t.id), [b.id])

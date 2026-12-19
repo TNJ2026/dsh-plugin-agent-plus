@@ -320,6 +320,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   const catalog = { cliModels: { 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
+  const mentionResults = []
   let polls = 0
   async function fetch(url, options) {
     if (url.endsWith('/antigravity')) {
@@ -353,7 +354,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
       if (op.action === 'mentions') return Response.json({ sourceId: 'source', targets: [{ ...item, sessionId: 'fixed' }] })
       if (op.action === 'mention') {
         calls.push(op)
-        return Response.json({ status: 'queued' })
+        return Response.json(mentionResults.shift() ?? { status: 'queued' })
       }
       if (op.action === 'historyCard' && op.sessionId === 'native-aux') return Response.json({
         item: op.anchor === 'receipt' ? null : { id: op.anchorId, native: true, targetName: '目标智能体',
@@ -408,6 +409,14 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal((await claim.submit('测试')).kind, 'success')
   assert.equal(calls.at(-1).sessionId, 'aux')
   assert.equal(calls.at(-1).targetSessionId, 'fixed')
+  mentionResults.push({ status: 'failed', endReason: 'startup' }, { status: 'unknown' })
+  assert.equal((await claim.submit('重试')).kind, 'error')
+  const failedKey = calls.at(-1).requestKey
+  assert.equal((await claim.submit('重试')).kind, 'success')
+  const uncertainKey = calls.at(-1).requestKey
+  assert.notEqual(uncertainKey, failedKey)
+  assert.equal((await claim.submit('重试')).kind, 'success')
+  assert.equal(calls.at(-1).requestKey, uncertainKey)
   assert.equal(slots.has('conversation.input.dock'), false, 'delegation no longer owns an input dock')
   const callEvent = { type: 'tool/call', seq: 21, data: { name: 'agent_delegate', callId: 'delegate-call' } }
   const callMatch = { ...delegationDefinition.match(callEvent), event: callEvent }
@@ -663,7 +672,14 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await chooseBackend('agent-plus-codex')
   await click('重新连接 Codex')
   await chooseModel('agent-plus-codex', 'test-model')
+  const editsBeforeCli = calls.filter(entry => entry.action === 'edit').length
+  window.confirm = () => false
   await click('保存')
+  assert.equal(calls.filter(entry => entry.action === 'edit').length, editsBeforeCli)
+  window.confirm = () => true
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').model.provider, 'agent-plus-codex')
+  window.confirm = confirmBefore
   await click('工具设置')
   assert.equal(nativeAccess().checked, true)
   await React.act(async () => nativeAccess().click())
