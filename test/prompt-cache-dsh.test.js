@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { installPromptCache } from '../lib/prompt-cache/index.js'
@@ -129,9 +130,11 @@ test('DSH Messages loopback preserves the wire prefix, caps replay and observes 
 })
 
 const enginePath = resolve(root, '../compaction/compaction-basic/lib/index.js')
-for (const early of [false, true]) test((early ? 'early ' : 'expiry ') + 'P2 real DSH maintenance aborts on queued input, preserves history and processes the followup', {
-  skip: !existsSync(enginePath) ? 'requires built DSH_ROOT' : false, timeout: 6000,
+const registryPath = resolve(root, '../preset/agent-preset-registry/lib/index.js')
+for (const mode of ['expiry','early','preset']) test(mode + ' ' + 'P2 real DSH maintenance aborts on queued input, preserves history and processes the followup', {
+  skip: !existsSync(enginePath) || (mode === 'preset' && !existsSync(registryPath)) ? 'requires built DSH_ROOT' : false, timeout: 6000,
 }, async t => {
+  const early = mode !== 'expiry'
   const load = name => import(createRequire(enginePath).resolve('@deepseek-ai/' + name))
   const { Context } = await load('cordis')
   const { mountAgentLoopTestDependencies } = await load('dsh-agent-loop-testkit')
@@ -158,7 +161,19 @@ for (const early of [false, true]) test((early ? 'early ' : 'expiry ') + 'P2 rea
   await ctx.plugin((await load('dsh-agent-loop')).default, { agents: [] })
   await ctx.plugin((await load('dsh-token-meter')).default)
   ctx.llm.registerAdapter([provider], new Adapter())
-  new BasicCompactionEngine(ctx, { auto: false, maxTokens: 128 })
+  if (mode === 'preset') {
+    const presetLoad = name => import(createRequire(registryPath).resolve('@deepseek-ai/' + name))
+    ctx.baseUrl = pathToFileURL(registryPath).href
+    await ctx.plugin((await presetLoad('cordis-plugin-loader')).default)
+    ctx.loader.builtins.group = (await presetLoad('cordis-plugin-group')).default
+    await ctx.plugin((await import(registryPath)).default, { default:'standard' })
+    await ctx.plugin({ inject:['agentPresets'], async *apply(child) {
+      yield await child.agentPresets.register({ id:'standard', plugins:[
+        { name:'cordis:group', group:true, isolate:{ compaction:true },
+          config:[{ name:pathToFileURL(enginePath).href, config:{auto:false,maxTokens:128} }] },
+      ] })
+    } })
+  } else new BasicCompactionEngine(ctx, { auto: false, maxTokens: 128 })
   if (!early) ctx.provide('agentPlusCacheReplay', { bindRequest: () => ({
     verified: true, ttlMs: 600, signal: new AbortController().signal, current: () => true,
     stream() { assert.fail('unexpected renewal') },
@@ -168,6 +183,12 @@ for (const early of [false, true]) test((early ? 'early ' : 'expiry ') + 'P2 rea
     compaction: { early, earlyIdleMs: 500, earlyMinTokens: 5000, earlyMinTurns: 1, expectedFollowups: 50, mode: 'auto', threshold: 0.01, budget: 1 } })
   t.after(async () => { cache.stop(); await ctx.fiber.dispose() })
   const agent = await ctx.agentLoop.create('compact-cancel', { provider, model })
+  if (mode === 'preset') {
+    await ctx.agentPresets.mount(agent.ctx)
+    assert.equal(ctx.get('compaction'),undefined)
+    assert.equal(agent.ctx.get('compaction'),undefined)
+    assert.ok(ctx.agentPresets.serviceFor(agent,'compaction') instanceof BasicCompactionEngine)
+  }
   const send = text => agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
   send('start')
   await agent.whenIdle()

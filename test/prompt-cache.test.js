@@ -601,3 +601,16 @@ test('observe counts the extra tool-read opportunity only after the idle delay',
   assert.equal(h.summaries.length,0)
   assert.equal(h.report().totals.compaction.requests,0)
 })
+
+test('a missing preset engine after idle never falls back to a direct engine', async t => {
+  const h = earlyFixture(t)
+  h.adapter.composedPreset = () => 'standard'
+  h.adapter.serviceFor = (agent, name) => agent === h.agent && name === 'compaction' ? h.engine : undefined
+  await h.prime()
+  assert.equal(h.report().recent.at(-1).reason, 'compact-scheduled')
+  h.adapter.serviceFor = () => undefined
+  await h.tick()
+  assert.equal(h.summaries.length, 0)
+  assert.ok(h.report().compression.rows.some(r => r.reason === 'compact-service' &&
+    r.span === 9000 && r.cacheReadTokens === 9000 && r.cacheWriteTokens === 50))
+})
