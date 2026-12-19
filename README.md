@@ -273,6 +273,10 @@ Kanban defaults to off in new profiles. Disable the standalone `dsh-plugin-kanba
 
 ### Board options
 
+Choose **管理看板** beside the board selector to rename, archive, restore or delete the current board. Archived boards appear under **已归档看板**. Archiving pauses task creation and automatic dispatch while existing runs continue. Restoring a board resumes dispatch for eligible tasks.
+
+To confirm deletion, type the current board name. This permanently removes all tasks (including archived tasks), dependencies, comments, notifications and board history. Execution sessions, workspace files, ownership records and operation receipts remain. The default board cannot be deleted. Active runs, unsettled reviews and pending verification must be resolved before deletion.
+
 Create and switch boards in the board header. Existing tasks belong to the default board. Outside a run, managed sessions can choose a board from `kanban_list`’s `boards` and pass `boardId` to tools. Omitting it selects the default board. Active runs stay on their original board across restarts. Dependencies cannot cross boards. Boards share per-agent capacity, credentials and filesystem access.
 
 - **Git worktrees.** Select a worktree when creating a task. DSH starts each attempt on a separate branch from the assignee's repository HEAD. Uncommitted changes stay behind. Normal completion keeps the branch and directory. Task details show both. Archiving the execution session, including during a stop, follows DSH's retention policy. The option requires the DSH worktree service. Setup failure blocks the task.

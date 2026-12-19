@@ -189,3 +189,54 @@ test('live budget includes scoped system text, tools and existing messages witho
   assert.equal(budget.reply, 1024)
   assert.ok(budget.context > 0)
 })
+
+test('board management persists legacy and default names, validates revisions and protects the default board', async t => {
+  const h = await manual(t)
+  const { board } = await h.write('createBoard', { name: 'Legacy' })
+  delete h.storage.data.get('boards').get(board.id).revision
+  const input = { action: 'renameBoard', boardId: board.id, revision: 1, operationId: randomUUID() }
+  assert.equal((await h.request({ ...input, name: '  ' })).status, 400)
+  const renamed = await h.request({ ...input, name: '  Research  ' })
+  assert.equal(renamed.body.board.name, 'Research')
+  assert.deepEqual(await h.request({ ...input, name: '  Research  ' }), renamed)
+  assert.equal((await h.request({ ...input, operationId: randomUUID(), name: 'Old' })).status, 409)
+  await h.write('renameBoard', { revision: 1, name: 'Home' })
+  await h.write('archiveBoard', { boardId: board.id, revision: 2, archived: true })
+  await h.unmount()
+  const next = await mount(t, { storage: h.storage, dir: h.profile })
+  const { boards, deleteToken } = (await next.request()).body
+  assert.deepEqual(boards.map(item => item.name), ['Home', 'Research'])
+  assert.equal(boards[1].archived, true)
+  const deletion = { action: 'deleteBoard', revision: 2, operationId: randomUUID(), confirmName: 'Home', deleteToken }
+  assert.match((await next.request(deletion)).body.error, /默认看板/)
+  assert.equal((await next.request({ action: 'create', boardId: board.id, title: 'test', operationId: randomUUID() })).status, 409)
+  assert.match((await next.call('kanban_create', session('session-a'), { boardId: board.id, title: 'blocked' })).error, /已归档/)
+})
+
+test('board deletion requires current confirmation and recovers atomically without touching other boards', async t => {
+  const h = await manual(t)
+  const { board: { id: boardId } } = await h.write('createBoard', { name: 'Research' })
+  const { task: kept } = await h.write('create', { title: 'keep' })
+  const { task } = await h.write('create', { boardId, title: 'parent' })
+  const snapshot = async () => (await h.request({ action: 'snapshot', boardId })).body
+  const deletion = { action: 'deleteBoard', boardId, operationId: randomUUID(), revision: 1 }
+  assert.equal((await h.request(deletion)).status, 400)
+  deletion.deleteToken = (await snapshot()).deleteToken
+  assert.equal((await h.request({ ...deletion, confirmName: 'Wrong' })).status, 409)
+  deletion.confirmName = 'Research'
+  await h.write('create', { boardId, title: 'child', parents: [task.id] })
+  await h.write('comment', { boardId, id: task.id, body: 'test' })
+  assert.equal((await h.request(deletion)).status, 409)
+  deletion.deleteToken = (await snapshot()).deleteToken
+  h.storage.fail = (kind, table) => kind === 'delete' && table === 'links'
+  assert.equal((await h.request(deletion)).status, 500)
+  h.storage.fail = undefined
+  await h.unmount()
+  const next = await mount(t, { storage: h.storage, dir: h.profile })
+  assert.deepEqual((await next.request(deletion)).body, { deleted: boardId })
+  assert.equal((await next.request({ action: 'snapshot', boardId })).status, 404)
+  assert.deepEqual((await next.request()).body.tasks.map(row => row.id), [kept.id])
+  for (const table of ['tasks', 'links', 'comments', 'events', 'notifications']) {
+    assert.ok(![...h.storage.data.get(table).values()].some(row => row.boardId === boardId))
+  }
+})

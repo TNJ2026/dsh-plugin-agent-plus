@@ -1658,3 +1658,20 @@ for (const alreadyArchived of [false, true]) {
     assert.deepEqual(h.registry.archivedSessionIds, [sessionId])
   })
 }
+
+test('archived boards pause dispatch, restore resumes it and an active run prevents deletion', async t => {
+  const h = await setup(t)
+  const { board: { id: boardId } } = await h.write('createBoard', { name: 'Paused' })
+  const { task } = await h.write('create', { boardId, title: 'work', assigneeId: agentA })
+  await h.write('archiveBoard', { boardId, revision: 1, archived: true })
+  await h.auto(true)
+  await h.scan()
+  assert.equal(h.task(task.id).status, 'todo')
+  assert.equal(h.deliveries.length, 0)
+  await h.write('archiveBoard', { boardId, revision: 2, archived: false })
+  await h.scan()
+  await h.running(task.id)
+  const { deleteToken } = (await h.request({ action: 'snapshot', boardId })).body
+  assert.match((await h.write('deleteBoard', { boardId, revision: 3, confirmName: 'Paused', deleteToken })).error, /正在运行/)
+  assert.equal(h.task(task.id).status, 'running')
+})
