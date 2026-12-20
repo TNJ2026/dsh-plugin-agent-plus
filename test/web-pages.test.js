@@ -104,7 +104,62 @@ test(
     const copy = JSON.parse(readFileSync(file))
     assert.equal(copy.body.content, body)
     assert.equal(copy.text, full)
+    const read = (args) => call('web_read', { page: copy.id, ...args })
+    const start = full.lastIndexOf('📄')
+    const end = full.length
+    const found = await read({ keyword: '📄 HELLO there.', offset: start })
+    assert.ok(found.includes('Match [' + start + ', ' + (start + '📄 hello there.'.length) + ')'))
+    const exact = await read({ offset: start, end })
+    assert.equal(exact.split('\n\n').slice(1).join('\n\n'), full.slice(start))
+    const absent = await read({ keyword: '.*' })
+    assert.match(absent, /No matches/)
+    assert.match(await read({ keyword: 'END', end: start }), /No matches/)
+    assert.match(await read({ keyword: '   ' }), /unavailable/)
+    assert.match(await read({ offset: start + 1, end }), /unavailable/)
+    assert.match(await read({ offset: start, end: start }), /unavailable/)
+    assert.match(await read({ end: end + 1 }), /unavailable/)
+    const many = await read({ keyword: '网页' })
+    const next = +/More matches: repeat keyword with offset=(\d+)/.exec(many)[1]
+    assert.equal((many.match(/\nMatch \[/g) ?? []).length, 8)
+    assert.ok((await read({ keyword: '网页', offset: next })).includes('Match [' + next + ', '))
+    const range = await read({ offset: 0, end: start })
+    assert.ok(webTokens(range) <= 4096 && webTokens(many) <= 4096)
+    assert.ok(range.includes(', end=' + start + ')'))
+    assert.equal(hits, 1)
+    const chargeBook = ledger(undefined, 'CNY')
+    const targeted = [found, exact, absent].map((text) => ({ role: 'tool', content: [{ type: 'text', text }] }))
+    const usage = { inputTokens: 10000, cacheReadTokens: 100, outputTokens: 50 }
+    const targetedRequest = {
+      sessionId: 'web',
+      model: 'm',
+      provider: 'p',
+      rate: { version: 'v', input: 10, write: 10, output: 20, read: 1, fee: 0 },
+    }
+    const charge = (batch) =>
+      chargeBook.charge({ ...targetedRequest, web: pages.measure('web', batch) }, 'normal', 'monitor', usage)
+    charge(targeted)
+    const totals = chargeBook.report().totals.normal
+    assert.equal(totals.webSearches, 2)
+    assert.equal(totals.webRanges, 1)
+    assert.equal(totals.webNetDebit, totals.estimatedCost)
+    assert.equal(totals.webNetCredit, 0)
+    assert.equal(totals.webReadRequests, 1)
+    assert.equal(totals.webReadRequestCost, totals.estimatedCost)
+    assert.equal(totals.webRangeCost, (webTokens(exact) * 10) / 1e6)
+    assert.equal(totals.webSearchCost, (webTokens(found) * 10) / 1e6 + (webTokens(absent) * 10) / 1e6)
+    charge([...targeted, { role: 'user', content: [{ type: 'text', text: 'hi' }] }])
+    const again = chargeBook.report().totals.normal
+    assert.equal(again.webSearches, 2)
+    assert.equal(again.webRanges, 1)
+    assert.ok(Math.abs(again.webNetDebit - totals.estimatedCost - totals.webReadCost) < 1e-10)
+    charge([messages[0]])
+    assert.ok(chargeBook.report().totals.normal.webNetCredit > 0)
+    assert.equal(again.webReadRequests, 1)
+    assert.equal(again.webRangeCost, totals.webRangeCost * 2)
+    assert.deepEqual(pages.measure('other', targeted), [])
+    assert.deepEqual(pages.measure('web', [{ role: 'tool', content: [{ type: 'text', text: found + 'x' }] }]), [])
     agent.session.id = 'other'
+    assert.match(await read({ keyword: 'END' }), /unavailable/)
     assert.match(await call('web_read', { page: copy.id, offset: 0 }), /unavailable/)
     agent.session.id = 'web'
     assert.match(await call('web_read', { page: '../oops', offset: 0 }), /unavailable/)
@@ -130,7 +185,11 @@ test(
     assert.equal(normal.webReadRequests, 1)
     assert.equal(normal.webReadRequestCost, normal.estimatedCost)
     const history = pages.measure('web', [...messages, { role: 'user', content: [{ type: 'text', text: 'hi' }] }])
-    book.charge({ ...request, web: history }, 'normal', 'monitor', { inputTokens: 1, cacheReadTokens: 30000, outputTokens: 1 })
+    book.charge({ ...request, web: history }, 'normal', 'monitor', {
+      inputTokens: 1,
+      cacheReadTokens: 30000,
+      outputTokens: 1,
+    })
     const replay = book.report().totals.normal
     assert.equal(replay.webReadRequests, 1)
     assert.ok(replay.webReadCost > normal.webReadCost)
