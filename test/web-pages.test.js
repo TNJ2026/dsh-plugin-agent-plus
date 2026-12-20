@@ -10,6 +10,25 @@ import { installWebPages, webTokens } from '../lib/prompt-cache/web-pages.js'
 import { ledger } from '../lib/prompt-cache/ledger.js'
 
 const runtime = resolve(process.env.DSH_ROOT ?? '../deepseek-harness', 'packages/web/tool-web/lib/index.js')
+
+test('web_read keeps its common prompt small and describes search and explicit ranges', () => {
+  let tool
+  installWebPages({
+    profileContext: { dir: tmpdir() },
+    inject(_, mount) {
+      mount({ tools: { register(value) { tool = value } }, on() {} })
+    },
+  }, () => true)
+  assert.equal(tool.name, 'web_read')
+  assert.ok(webTokens(tool.description) <= 49)
+  assert.match(tool.description, /literal keyword search/i)
+  assert.match(tool.description, /case-insensitive/)
+  assert.match(tool.description, /128 chars/)
+  assert.match(tool.description, /UTF-16 \[offset,end\)/)
+  assert.match(tool.description, /unless explicitly requested/)
+  assert.match(tool.description, /4096 tokens/)
+})
+
 test(
   'real DSH web_fetch pages round trip once, stay session private and charge only visible input',
   {
