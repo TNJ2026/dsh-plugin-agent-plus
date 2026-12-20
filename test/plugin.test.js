@@ -1051,7 +1051,11 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 14)
+  assert.equal(Object.keys(initial.values).length, 15)
+  assert.equal(initial.values.cacheScheduledOffload, false)
+  await toggle('cacheScheduledOffload', true)
+  assert.equal(featureSettings(host.dir, {}).enabled('cacheScheduledOffload'), true)
+  await toggle('cacheScheduledOffload', false)
   const cache = async () => (await host.request('prompt-cache')).json()
   assert.equal(initial.values.promptCacheEnabled, false)
   assert.equal((await cache()).mode, 'off')
