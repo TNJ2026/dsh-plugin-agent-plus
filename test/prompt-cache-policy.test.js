@@ -71,3 +71,32 @@ test('one charge per attribution window, no-return loss and independent budget g
   assert.equal(result.net,-result.cost)
   assert.ok(result.net<0)
 })
+
+test('break-even gate is observe-only, bounded, and independent of tool credit',()=>{
+  function check(activityTurns,followups,breakEven,options={}) {
+    const detail = {activityTurns,followups}
+    const reason = earlyDecision({earlyMinTurns:6,earlyToolReads:true,mode:'observe',observeBreakEven:true,...options},
+      detail,{removed:40142,breakEven,benefit:1},sample.samples)
+    return [reason,detail.observedMinTurns,detail.toolReads]
+  }
+  assert.deepEqual(check(3,3,2),[undefined,3,undefined])
+  assert.equal(check(2,4,2)[0],'inactive')
+  assert.equal(check(4,3,4)[0],'inactive')
+  assert.equal(check(5,5,6)[0],'inactive')
+  assert.deepEqual(check(6,5,6),[undefined,6,1])
+  assert.equal(check(6,6,8)[0],'followups')
+  assert.equal(check(6,6,null)[0],'uneconomic')
+  for (const option of [{mode:'auto'},{observeBreakEven:false},{expectedFollowups:4}]) {
+    assert.deepEqual(check(4,4,4,option),['inactive',undefined,undefined])
+  }
+})
+
+test('matched replay admits an earlier profitable window only within both budget limits',()=>{
+  const call = {rate,usage}
+  const row = {...sample,activity:4,predicted:4,span:62000,next:Array(6).fill(call),completed:Array(6).fill(call)}
+  const dynamic = options=>evaluate([row],6,{observeBreakEven:true,...options})
+  assert.equal(evaluate([row],6).attempts,0)
+  assert.equal(dynamic().wins,1)
+  assert.equal(dynamic({budget:0.05}).attempts,0)
+  assert.equal(dynamic({dailyBudget:0.05}).attempts,0)
+})

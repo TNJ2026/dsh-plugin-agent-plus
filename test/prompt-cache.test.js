@@ -622,3 +622,20 @@ test('a missing preset engine after idle never falls back to a direct engine', a
   assert.ok(h.report().compression.rows.some(r => r.reason === 'compact-service' &&
     r.span === 9000 && r.cacheReadTokens === 9000 && r.cacheWriteTokens === 50))
 })
+
+test('break-even observation waits for idle, respects cancellation and does not change paid gates', async t => {
+  const h = earlyFixture(t, { mode:'observe', observeBreakEven:true, earlyMaxTokens:64 }, {mode:'monitor'})
+  await h.prime(5)
+  assert.equal(h.report().recent.at(-1).reason,'compact-scheduled')
+  h.handlers['agent/inbox/inserted']({agent:h.agent})
+  await h.tick()
+  assert.ok(!h.report().compression.rows.some(r=>r.reason==='compact-observe'))
+  await h.run()
+  await h.tick()
+  const [r] = h.report().compression.rows
+  assert.equal(r.reason,'compact-observe')
+  assert.ok(r.observedMinTurns < 6 && r.activityTurns < 6)
+  assert.equal(r.sent,false)
+  assert.equal(h.summaries.length,0)
+  assert.equal(h.calls.length,0)
+})

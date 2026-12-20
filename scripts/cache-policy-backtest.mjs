@@ -70,7 +70,7 @@ export function trace(events, sessionId, meter) {
   return {calls, turns, boundaries}
 }
 
-export function replay(sessions, now) {
+export function replay(sessions, now, { provisional=false }={}) {
   const history = followupHistory()
   const queue = [], rows = []
   let immature = 0, interrupted = 0
@@ -84,10 +84,11 @@ export function replay(sessions, now) {
     for (const t of turns) {
       queue.push({at:t.time, run:()=>history.complete(t,t.time)})
       const at = t.end + policy.earlyIdleMs
-      if (at + day > now) { immature++; continue }
+      if (at + day > now) immature++
+      if (at > now || (at + day > now) !== provisional) continue
       if (t.until <= at) { interrupted++; continue }
       const changed = x => x.provider !== t.provider || x.model !== t.model
-      const stop = Math.min(at + day, boundaries.find(b=>b>at) ?? Infinity,
+      const stop = Math.min(now, at + day, boundaries.find(b=>b>at) ?? Infinity,
         calls.find(x=>x.start>at && changed(x))?.start ?? Infinity)
       const next = calls.filter(x=>x.start>at && x.time<stop && !changed(x))
       const completed = turns.filter(x=>x.turn>at && x.end<stop && !changed(x))
@@ -108,17 +109,17 @@ export function replay(sessions, now) {
   return {rows, immature, interrupted}
 }
 
-export function evaluate(rows, threshold, {earlyToolReads=false, spanFraction=1, cap=policy.earlyMaxTokens,
+export function evaluate(rows, threshold, {earlyToolReads=false, observeBreakEven=false, spanFraction=1, cap=policy.earlyMaxTokens,
     budget=policy.budget, dailyBudget=policy.dailyBudget}={}) {
   const active = new Map(), spent = new Map()
-  const result = {threshold, earlyToolReads, short:0, inactive:0, uneconomic:0, budget:0, overlapping:0, attempts:0,
+  const result = {threshold, earlyToolReads, observeBreakEven, short:0, inactive:0, uneconomic:0, budget:0, overlapping:0, attempts:0,
     wins:0, cost:0, net:0, withTools:0, fullMiss:0, flatPrice:0, details:[]}
   for (const r of rows) {
     if (Math.min(r.input,r.context) < policy.earlyMinTokens) { result.short++; continue }
     if (active.get(r.id)>r.at) { result.overlapping++; continue }
     const e = estimateCompaction(r.rate,r.usage,Math.floor(r.span*spanFraction),cap,r.predicted)
     const detail = { activityTurns:r.activity, followups:r.predicted }
-    const reason = earlyDecision({earlyMinTurns:threshold, earlyToolReads}, detail, e, r.samples)
+    const reason = earlyDecision({mode:'observe', earlyMinTurns:threshold, earlyToolReads, observeBreakEven}, detail, e, r.samples)
     if (reason) { result[reason==='inactive' ? 'inactive' : 'uneconomic']++; continue }
     const reserve = summaryReserve(r.rate,r.input,r.context,cap)
     const key = Math.floor((r.at+8*3600000)/day)
@@ -139,7 +140,7 @@ export function evaluate(rows, threshold, {earlyToolReads=false, spanFraction=1,
     result.fullMiss+=saved(r.completed)-rebuild-reserve
     result.flatPrice+=r.completed.length * e.removed * r.rate.read / 1e6-e.expected-(first ? e.rebuild : 0)
     result.details.push({input:r.input, span:r.span, activity:r.activity, forecast:r.predicted,
-      breakEven:e.breakEven, bonus:detail.toolReads ?? 0, actual:r.completed.length, calls:r.next.length})
+      minimum:detail.observedMinTurns ?? threshold, breakEven:e.breakEven, bonus:detail.toolReads ?? 0, actual:r.completed.length, calls:r.next.length})
     if (net>0) result.wins++
   }
   return result
@@ -183,6 +184,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   for (const [name,options] of Object.entries({adaptive:{}, shorterSpan:{spanFraction:0.9},
       smallerCap:{cap:384}, largerCap:{cap:640}})) {
     print(name,evaluate(rows,6,{earlyToolReads:true,...options}))
+  }
+  // Change only the gate, holding budget, cap, tools and observation time constant.
+  // Truncated windows are diagnostic only, never pooled with settled returns.
+  const pending = replay(sessions,now,{provisional:true}).rows
+  for (const earlyToolReads of [false,true]) {
+    for (const observeBreakEven of [false,true]) {
+      const options = { earlyToolReads, observeBreakEven }
+      print('comparison',evaluate(rows,6,options))
+      print('pending-only',evaluate(pending,6,options))
+      print('budget-sensitivity-0.50',evaluate(rows,6,{...options,budget:0.50}))
+      print('pending-only-budget-0.50',evaluate(pending,6,{...options,budget:0.50}))
+    }
   }
   const recent = rows.filter(r=>r.at>=now-8*day)
   print('last-7-mature-days',evaluate(recent,6,{earlyToolReads:true}))
