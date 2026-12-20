@@ -22,7 +22,9 @@ test(
     const dir = mkdtempSync(join(tmpdir(), 'web-read-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const records = 'ROW-A' + 'a'.repeat(240) + 'VALUE-A\r\nROW-B' + 'b'.repeat(2042) + '📄VALUE-B\n'
-    const body = records + '这是网页文本 📄 hello there.\n'.repeat(1200) + 'END'
+    const block = 'BLOCK-KEY\r\n- ' + 'c'.repeat(120) + '\r\n- 值：📄132\r\n\r\n不可追加\n'
+    const heading = 'HEAD-KEY\n' + 'd'.repeat(110) + '\n## 新章节\n下一章\n'
+    const body = block + heading + records + '这是网页文本 📄 hello there.\n'.repeat(1200) + 'END'
     let hits = 0
     const server = createServer((req, res) => {
       hits++
@@ -108,6 +110,16 @@ test(
     const read = (args) => call('web_read', { page: copy.id, ...args })
     const start = full.lastIndexOf('📄')
     const end = full.length
+    const cross = await read({ keyword: 'BLOCK-KEY' })
+    assert.ok(cross.includes('Block. ') && cross.endsWith('值：📄132\n'))
+    assert.doesNotMatch(cross, /不可追加/)
+    const section = await read({ keyword: 'HEAD-KEY' })
+    assert.ok(section.endsWith('d'.repeat(110) + '\n'))
+    assert.doesNotMatch(section, /新章节/)
+    const cutAt = full.indexOf('📄132')
+    const narrow = await read({ keyword: 'BLOCK-KEY', end: cutAt })
+    assert.doesNotMatch(narrow, /📄132/)
+    assert.ok(narrow.endsWith('值：\n'))
     const row = full.indexOf('ROW-A')
     const expanded = await read({ keyword: 'ROW-A' })
     assert.match(expanded, /Single hit\./)
@@ -163,6 +175,13 @@ test(
     assert.match(await read({ offset: start, end: start }), /unavailable/)
     assert.match(await read({ end: end + 1 }), /unavailable/)
     const many = await read({ keyword: '网页' })
+    assert.match(many, /Grouped\. /)
+    assert.equal((many.match(/ · Range \[/g) ?? []).length, 1)
+    const [, lo, hi] = / · Range \[(\d+), (\d+)\)/.exec(many)
+    assert.ok(many.endsWith(full.slice(+lo, +hi) + '\n'))
+    const batch = [cross, section, narrow, many].map((text) => ({ role: 'tool', content: [{ type: 'text', text }] }))
+    assert.equal(pages.measure('web', batch).length, 4)
+    assert.equal(await read({ offset: start, end }), exact)
     assert.doesNotMatch(many, /Single hit/)
     const next = +/More matches: repeat keyword with offset=(\d+)/.exec(many)[1]
     assert.equal((many.match(/\nMatch \[/g) ?? []).length, 8)
