@@ -21,7 +21,8 @@ test(
     const ctx = new Context()
     const dir = mkdtempSync(join(tmpdir(), 'web-read-'))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
-    const body = '这是网页文本 📄 hello there.\n'.repeat(1200) + 'END'
+    const records = 'ROW-A' + 'a'.repeat(240) + 'VALUE-A\r\nROW-B' + 'b'.repeat(2042) + '📄VALUE-B\n'
+    const body = records + '这是网页文本 📄 hello there.\n'.repeat(1200) + 'END'
     let hits = 0
     const server = createServer((req, res) => {
       hits++
@@ -107,6 +108,24 @@ test(
     const read = (args) => call('web_read', { page: copy.id, ...args })
     const start = full.lastIndexOf('📄')
     const end = full.length
+    const row = full.indexOf('ROW-A')
+    const expanded = await read({ keyword: 'ROW-A' })
+    assert.match(expanded, /Single hit\./)
+    assert.ok(expanded.endsWith('VALUE-A\n'))
+    assert.ok(webTokens(expanded) <= 4096)
+    const clipped = await read({ keyword: 'ROW-A', end: row + 130 })
+    assert.ok(clipped.endsWith('ROW-A' + 'a'.repeat(125) + '\n'))
+    const long = full.indexOf('ROW-B')
+    const guided = await read({ keyword: 'ROW-B' })
+    assert.ok(guided.includes('offset=' + long + ', end=' + (long + 2047)))
+    assert.doesNotMatch(guided, /VALUE-B/)
+    const bounded = await read({ keyword: 'ROW-B', end: long + 1200 })
+    assert.ok(bounded.includes('end=' + (long + 1200)))
+    const historic = expanded.replace('Single hit. ', '')
+      .replace(', ' + (row + 252) + ')\n', ', ' + (row + 101) + ')\n')
+      .replace('a'.repeat(240) + 'VALUE-A', 'a'.repeat(96))
+    const searchHistory = [expanded, guided, historic].map((text) => ({ role: 'tool', content: [{ type: 'text', text }] }))
+    assert.deepEqual(pages.measure('web', searchHistory).map((item) => item.size), [historic, guided, expanded].map(webTokens))
     const found = await read({ keyword: '📄 HELLO there.', offset: start })
     assert.ok(found.includes('Match [' + start + ', ' + (start + '📄 hello there.'.length) + ')'))
     assert.match(found, /Answer directly without rereading if excerpts establish all requested facts/)
@@ -144,6 +163,7 @@ test(
     assert.match(await read({ offset: start, end: start }), /unavailable/)
     assert.match(await read({ end: end + 1 }), /unavailable/)
     const many = await read({ keyword: '网页' })
+    assert.doesNotMatch(many, /Single hit/)
     const next = +/More matches: repeat keyword with offset=(\d+)/.exec(many)[1]
     assert.equal((many.match(/\nMatch \[/g) ?? []).length, 8)
     assert.ok((await read({ keyword: '网页', offset: next })).includes('Match [' + next + ', '))
