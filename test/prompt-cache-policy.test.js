@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { observeRead, earlyDecision } from '../lib/prompt-cache/tool-reads.js'
-import { trace, replay, evaluate } from '../scripts/cache-policy-backtest.mjs'
+import { trace, replay, evaluate, reserveScenario } from '../scripts/cache-policy-backtest.mjs'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
 
 const route = {provider:'deepseek-official',model:'deepseek-flash'}
@@ -99,4 +99,26 @@ test('matched replay admits an earlier profitable window only within both budget
   assert.equal(dynamic().wins,1)
   assert.equal(dynamic({budget:0.05}).attempts,0)
   assert.equal(dynamic({dailyBudget:0.05}).attempts,0)
+})
+
+test('reserve discount applies only to known cache reads and keeps the cold bound',()=>{
+  const cold = reserveScenario(sample,512,0)
+  const warm = reserveScenario(sample,512,1)
+  assert.equal(cold.reserve,cold.cold)
+  assert.equal(warm.cold,cold.cold)
+  assert.equal(warm.reserve,cold.cold-usage.cacheReadTokens*(rate.input-rate.read)/1e6)
+  assert.deepEqual(reserveScenario({...sample,usage:{}},512,1),cold)
+  for (const fraction of [-1,1.01,NaN]) assert.throws(()=>reserveScenario(sample,512,fraction),RangeError)
+})
+
+test('offline discounted admission exposes both job and daily full-miss risk; hard guard stays on by default',()=>{
+  const rows = [sample,{...sample,id:'another'}]
+  const options = {earlyToolReads:true,retention:0.9,budget:0.05,dailyBudget:0.10}
+  assert.equal(evaluate(rows,6,options).attempts,0)
+  const relaxed = evaluate(rows,6,{...options,enforceCold:false})
+  assert.equal(relaxed.attempts,2)
+  assert.equal(relaxed.unsafeJobs,2)
+  assert.equal(relaxed.unsafeDays,1)
+  assert.ok(relaxed.fullMiss < relaxed.stressNet && relaxed.stressNet < relaxed.net)
+  assert.equal(evaluate(rows,6,{...options,budget:1,dailyBudget:0.05}).attempts,0)
 })

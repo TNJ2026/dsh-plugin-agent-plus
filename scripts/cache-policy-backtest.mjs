@@ -109,10 +109,23 @@ export function replay(sessions, now, { provisional=false }={}) {
   return {rows, immature, interrupted}
 }
 
+// Offline sensitivity only. Discount only previously observed reads. The
+// metering margin, unseen input and output are always reserved at full price.
+export function reserveScenario(row, cap, retention) {
+  if (!(Number.isFinite(retention) && retention >= 0 && retention <= 1)) throw new RangeError('invalid retention')
+  const {rate,input,context,usage} = row
+  const cold = summaryReserve(rate,input,context,cap)
+  const reads = Math.floor(Math.min(input,context,usage.cacheReadTokens ?? 0)*retention)
+  const discount = reads*(Math.max(rate.input,rate.write,rate.read)-rate.read)/1e6
+  return {cold, reserve:cold-discount}
+}
+
 export function evaluate(rows, threshold, {earlyToolReads=false, observeBreakEven=false, spanFraction=1, cap=policy.earlyMaxTokens,
-    budget=policy.budget, dailyBudget=policy.dailyBudget}={}) {
+    budget=policy.budget, dailyBudget=policy.dailyBudget, retention=0, enforceCold=true}={}) {
   const active = new Map(), spent = new Map()
+  const coldSpent = new Map()
   const result = {threshold, earlyToolReads, observeBreakEven, short:0, inactive:0, uneconomic:0, budget:0, overlapping:0, attempts:0,
+    retention,enforceCold,unsafeJobs:0,unsafeDays:0,maxCold:0,maxReserve:0,stressNet:0,
     wins:0, cost:0, net:0, withTools:0, fullMiss:0, flatPrice:0, details:[]}
   for (const r of rows) {
     if (Math.min(r.input,r.context) < policy.earlyMinTokens) { result.short++; continue }
@@ -121,10 +134,15 @@ export function evaluate(rows, threshold, {earlyToolReads=false, observeBreakEve
     const detail = { activityTurns:r.activity, followups:r.predicted }
     const reason = earlyDecision({mode:'observe', earlyMinTurns:threshold, earlyToolReads, observeBreakEven}, detail, e, r.samples)
     if (reason) { result[reason==='inactive' ? 'inactive' : 'uneconomic']++; continue }
-    const reserve = summaryReserve(r.rate,r.input,r.context,cap)
+    const {cold,reserve} = reserveScenario(r,cap,retention)
     const key = Math.floor((r.at+8*3600000)/day)
     const used = spent.get(key) ?? 0
-    if (reserve>budget || reserve+used>dailyBudget) { result.budget++; continue }
+    const required = enforceCold ? cold : reserve
+    if (required>budget || required+used>dailyBudget) { result.budget++; continue }
+    if (cold>budget) result.unsafeJobs++
+    coldSpent.set(key,(coldSpent.get(key) ?? 0)+cold)
+    result.maxCold = Math.max(result.maxCold,cold)
+    result.maxReserve = Math.max(result.maxReserve,reserve)
     spent.set(key,used+e.expected)
     active.set(r.id,r.at+day)
     // First post-summary prompt pays the uncached replacement premium once.
@@ -137,12 +155,14 @@ export function evaluate(rows, threshold, {earlyToolReads=false, observeBreakEve
     result.cost+=cost
     result.net+=net
     result.withTools+=saved(r.next)-cost
-    result.fullMiss+=saved(r.completed)-rebuild-reserve
+    result.fullMiss+=saved(r.completed)-rebuild-cold
+    result.stressNet+=saved(r.completed)-rebuild-reserve
     result.flatPrice+=r.completed.length * e.removed * r.rate.read / 1e6-e.expected-(first ? e.rebuild : 0)
     result.details.push({input:r.input, span:r.span, activity:r.activity, forecast:r.predicted,
       minimum:detail.observedMinTurns ?? threshold, breakEven:e.breakEven, bonus:detail.toolReads ?? 0, actual:r.completed.length, calls:r.next.length})
     if (net>0) result.wins++
   }
+  result.unsafeDays = [...coldSpent.values()].filter(total=>total>dailyBudget).length
   return result
 }
 
@@ -173,11 +193,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     immature,interrupted,mature:rows.length,longSessions:new Set(rows.filter(r=>Math.min(r.input,r.context)>=policy.earlyMinTokens).map(r=>r.id)).size}))
   // Currency is rounded only for display. Preserve the sign and ROI of sub-cent outcomes.
   function print(label, result) {
-    const {cost, net, withTools, fullMiss, flatPrice, ...rest} = result
+    const {cost, net, withTools, fullMiss, flatPrice, stressNet, maxCold, maxReserve, ...rest} = result
     const money = n => Math.abs(n)<0.005 ? '0.00' : n.toFixed(2)
     const roi = n => cost ? +(100*n/cost).toFixed(2) : null
     console.log(JSON.stringify({label,...rest, cost:money(cost), net:money(net), roi:roi(net),
-      withTools:money(withTools), fullMiss:money(fullMiss), flatPrice:money(flatPrice), flatPriceRoi:roi(flatPrice)}))
+      maxCold:money(maxCold), maxReserve:money(maxReserve), stressNet:money(stressNet), withTools:money(withTools), fullMiss:money(fullMiss), flatPrice:money(flatPrice), flatPriceRoi:roi(flatPrice)}))
   }
   for (let threshold=1;threshold<=10;threshold++) print('fixed',evaluate(rows,threshold))
   for (const threshold of [4,5,6]) print('budget-0.15', evaluate(rows,threshold,{budget:0.15}))
@@ -196,6 +216,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       print('budget-sensitivity-0.50',evaluate(rows,6,{...options,budget:0.50}))
       print('pending-only-budget-0.50',evaluate(pending,6,{...options,budget:0.50}))
     }
+  }
+  for (const [label,windows] of [['reserve-mature',rows],['reserve-pending',pending]]) {
+    const options = {earlyToolReads:true,observeBreakEven:true}
+    for (const retention of [0,0.8,0.9,1]) {
+      print(label,evaluate(windows,6,{...options,retention,enforceCold:retention===0}))
+    }
+    print(label,evaluate(windows,6,{...options,retention:1,enforceCold:true}))
   }
   const recent = rows.filter(r=>r.at>=now-8*day)
   print('last-7-mature-days',evaluate(recent,6,{earlyToolReads:true}))
