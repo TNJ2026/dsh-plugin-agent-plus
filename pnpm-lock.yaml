@@ -11,6 +11,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ^3.18.1
         version: 3.19.0
+      '@huggingface/tokenizers':
+        specifier: 0.2.0
+        version: 0.2.0
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -44,6 +47,9 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
+
+  '@huggingface/tokenizers@0.2.0':
+    resolution: {integrity: sha512-LidMHe1FpcSYH4vcSjXooda34pC0M8m1gmDOv7SQi6Iv+ib1zX7J3sHBCC9/3FPCkn2k1b55FneVqMRxrr99pg==}
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -180,6 +186,8 @@ snapshots:
       '@standard-schema/spec': 1.1.0
 
   '@exodus/bytes@1.16.0': {}
+
+  '@huggingface/tokenizers@0.2.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 
