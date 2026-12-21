@@ -1,4 +1,4 @@
-# Agent Plus · 智能体增强
+# <img src="assets/icon.png" width="44" alt="" /> Agent Plus · 智能体增强
 
 [English](README.md) · **简体中文**
 
@@ -8,14 +8,24 @@
 
 [提示词缓存监测](docs/prompt-cache.zh-CN.md)默认关闭。在插件配置中设置 `promptCache.mode: monitor` 即可统计供应商缓存用量，不增加模型请求。付费续期需要经过验证的适配器，目前没有启用任何线上路由。
 
+<details>
+<summary>Desktop 功能截图</summary>
+
+| [![智能体](assets/screenshots/01-agents.png)](assets/screenshots/01-agents.png) | [![任务看板](assets/screenshots/02-kanban.png)](assets/screenshots/02-kanban.png) |
+| --- | --- |
+| [![任务投递](assets/screenshots/03-task-delivery.png)](assets/screenshots/03-task-delivery.png) | [![个人上下文](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |
+| [![记忆](assets/screenshots/05-memory.png)](assets/screenshots/05-memory.png) | [![提示词缓存](assets/screenshots/06-prompt-cache.png)](assets/screenshots/06-prompt-cache.png) |
+
+</details>
+
 ## 本地安装
 
 从旧包 `dsh-personal-context` 升级时，先停用旧插件，避免两个插件同时注册相同的工具和路由。若在 profile 的 `cordis.patch.yml` 中自定义过插件配置，将对应的 `id` 改为 `dsh-plugin-agent-plus`。原有个人文件目录、会话 Preset、存储标识和 API 路径保持不变。
 
-下载 [v0.38.0 安装包](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.0/dsh-plugin-agent-plus-0.38.0.tgz)。如需从源码打包，按[构建说明](automation/README.md)生成定时任务组件，再在插件目录运行 `npm pack`。
+下载 [v0.38.3 安装包](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.3/dsh-plugin-agent-plus-0.38.3.tgz)。如需从源码打包，按[构建说明](automation/README.md)生成定时任务组件，再在插件目录运行 `npm pack`。
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.0.tgz
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.3.tgz
 ```
 
 使用 Desktop 时，在 Desktop 的插件管理中安装这份包，或使用 Desktop 随附的 DSH CLI 把包安装到 desktop profile。安装后重新打开相应的 DSH 界面。

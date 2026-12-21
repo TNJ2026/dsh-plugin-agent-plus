@@ -1,4 +1,4 @@
-# Agent Plus for DeepSeek Harness
+# <img src="assets/icon.png" width="44" alt="" /> Agent Plus for DeepSeek Harness
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -8,14 +8,24 @@ Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and
 
 [Prompt cache monitoring](docs/prompt-cache.zh-CN.md) is off by default. Set `promptCache.mode` to `monitor` in the plugin config to track provider cache usage without additional requests. Paid refresh requires a verified adapter. No live route ships enabled.
 
+<details>
+<summary>Desktop screenshots</summary>
+
+| [![Agents](assets/screenshots/01-agents.png)](assets/screenshots/01-agents.png) | [![Kanban](assets/screenshots/02-kanban.png)](assets/screenshots/02-kanban.png) |
+| --- | --- |
+| [![Task delivery](assets/screenshots/03-task-delivery.png)](assets/screenshots/03-task-delivery.png) | [![Personal context](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |
+| [![Memory](assets/screenshots/05-memory.png)](assets/screenshots/05-memory.png) | [![Prompt cache](assets/screenshots/06-prompt-cache.png)](assets/screenshots/06-prompt-cache.png) |
+
+</details>
+
 ## Installation
 
-Download the [v0.38.0 installation package](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.0/dsh-plugin-agent-plus-0.38.0.tgz). To build from source, follow the [automation build instructions](automation/README.md), then run `npm pack` from the plugin directory.
+Download the [v0.38.3 installation package](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.3/dsh-plugin-agent-plus-0.38.3.tgz). To build from source, follow the [automation build instructions](automation/README.md), then run `npm pack` from the plugin directory.
 
 For the Web profile, install the local package with the DSH CLI.
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.0.tgz
+dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.3.tgz
 ```
 
 For Desktop, install the same package through the plugin manager or use the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation.
