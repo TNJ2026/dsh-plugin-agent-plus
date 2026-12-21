@@ -4,6 +4,50 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import * as React from 'react'
+import * as ReactDOM from 'react-dom'
+
+function clientModule(name, legacy) {
+  if (name === 'react') return React
+  if (name === 'react-dom') return ReactDOM
+  assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives/client')
+  if (legacy) throw new Error('Menu unavailable')
+  return {
+    Input(props) { return React.createElement('input', { ...props, 'data-host-input': true }) },
+    Switch({ checked, label, describedBy, disabled, onChange }) {
+      return React.createElement('button', { role: 'switch', 'aria-label': label, 'aria-describedby': describedBy,
+        'aria-checked': checked, disabled, onClick: () => onChange(!checked) })
+    },
+    Tag({ tone, children }) { return React.createElement('span', { 'data-tone': tone }, children) },
+    Modal({ open, title, description, footer }) {
+      return open && React.createElement('div', { role: 'dialog' }, title, description, footer)
+    },
+    DisclosureRow({ open, title, className, onToggle, headerAccessory, children }) {
+      return React.createElement('div', { className },
+        React.createElement('button', { 'aria-expanded': open, onClick: onToggle }, title), headerAccessory,
+        open && children)
+    },
+    Button({ variant, size, ...props }) {
+      return React.createElement('button', { ...props, 'data-variant': variant, 'data-size': size })
+    },
+    SegmentedControl({ id, label, value, options, onChange }) {
+      return React.createElement('div', { role: 'tablist', 'aria-label': label },
+        ...options.map(option => React.createElement('button', {
+          key: option.value, role: 'tab', id: id + '-' + option.value,
+          'aria-selected': option.value === value, 'aria-controls': id + '-' + option.value + '-panel',
+          onClick: () => onChange(option.value),
+        }, option.label)))
+    },
+    IconChevronDownOutlineRegular: () => React.createElement('svg'),
+    Menu({ open, anchor, selectedId, onSelect, items, portal, align }) {
+      assert.equal(portal, true)
+      assert.equal(align, 'end')
+      return React.createElement('div', null, anchor, open && items.map(item =>
+        React.createElement('button', { key: item.id, role: 'menuitem', 'aria-checked': item.id === selectedId,
+          onClick: () => onSelect(item.id) }, item.label)))
+    },
+  }
+}
+
 
 test('client shows approvals and validation errors, preserves drafts, and follows the personal preset', async t => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' })
@@ -292,7 +336,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     delete globalThis.IS_REACT_ACT_ENVIRONMENT
   })
   window.__ModuleLoader__ = { load({ factory }) {
-    const entry = factory(() => React)
+    const entry = factory(name => clientModule(name, legacy))
     assert.ok(entry.inject.includes('uiConversation'), 'the native history service must be declared in client inject')
     dispose = entry.apply({
       uiWorkspace: { openSession: id => { openedSession = id } },
@@ -344,8 +388,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (url.endsWith('/delivery')) {
       const op = JSON.parse(options.body)
       calls.push(op)
-      return Response.json({ tasks: [{ id: 't', title: '晨报', version: '1', history: [], target: { kind: 'new' },
-        rule: op.route ?? { enabled: false, channel: 'session', condition: 'success' } }], sessions: [] })
+      return Response.json({ tasks: [{ id: 't', title: '晨报', version: '1', history: [{ op: 'expired-run', at: Date.now(), status: 'expired' }, { op: 'old-run', at: 0, status: 'sent' }], target: { kind: 'session', sessionId: 'existing' },
+        rule: op.route ?? { enabled: false, channel: 'session', condition: 'success' } }],
+        sessions: [{ sessionId: 'existing', label: '日程助手 · 固定' }] })
     }
     if (url.endsWith('/library')) {
       const op = JSON.parse(options.body)
@@ -726,18 +771,98 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await React.act(async () => root.render(React.createElement(settingsPage)))
   assert.doesNotMatch(mount.textContent, /智能体 IM 私聊/)
   assert.match(mount.textContent, /定时任务 IM 投递/)
+  assert.equal(mount.querySelector('.ap-delivery'), null)
+  const overlay = slots.get('shell.overlay')
+  await React.act(async () => root.render(React.createElement(React.Fragment, null,
+    React.createElement(overlay),
+    React.createElement('div', { dangerouslySetInnerHTML: { __html: `
+      <button aria-expanded="true" aria-controls="detail" aria-describedby="detail-metadata-t">晨报</button>
+      <aside id="detail"><div role="tablist">
+        <button id="detail-rule-tab" role="tab" aria-selected="true">任务规则</button>
+        <button id="detail-records-tab" role="tab" aria-selected="false">运行记录</button>
+      </div><div role="tabpanel" class="nativeScroll"></div><footer>保存规则</footer></aside>` } }))))
+  const row = mount.querySelector('[aria-controls="detail"]')
+  const switchTask = id => React.act(async () => row.setAttribute('aria-describedby', 'detail-metadata-' + id))
+  await switchTask('missing')
+  await click('消息投递')
+  assert.match(mount.textContent, /此任务已不存在/)
+  assert.equal(mount.querySelector('.delivery-field'), null)
+  await switchTask('t')
+  assert.equal(mount.querySelector('.ap-delivery'), null)
+  await React.act(async () => mount.querySelector('#detail-rule-tab').dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: 'End', bubbles: true })))
   const panel = mount.querySelector('.ap-delivery')
-  await React.act(async () => {
-    panel.open = true
-    panel.dispatchEvent(new window.Event('toggle'))
-  })
-  const channel = [...panel.querySelectorAll('select')].find(el => el.querySelector('option[value=file]'))
-  await React.act(async () => {
-    channel.value = 'file'
-    channel.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  assert.ok(panel.classList.contains('nativeScroll'))
+  const parent = row.parentElement
+  await React.act(async () => row.remove())
+  assert.equal(mount.querySelector('.ap-delivery'), panel, 'filtering rows preserves the open detail')
+  await React.act(async () => parent.prepend(row))
+  assert.equal(mount.querySelector('[aria-selected=true]').textContent, '消息投递')
+  assert.equal(panel.tagName, 'SECTION')
+  const historyToggle = panel.querySelector('.delivery-history ' + (legacy ? 'summary' : 'button'))
+  assert.match(historyToggle.textContent, /最近投递 · 近 7 天（1）/)
+  const expanded = () => legacy ? historyToggle.parentElement.open : historyToggle.getAttribute('aria-expanded') === 'true'
+  assert.equal(expanded(), false)
+  for (const expected of [true, false, true]) {
+    await React.act(async () => historyToggle.click())
+    assert.equal(expanded(), expected)
+  }
+  assert.equal(panel.querySelectorAll('.delivery-log li').length, 1)
+  const deliveryCard = panel.querySelector(':scope > .ap-group')
+  assert.equal(panel.querySelector('strong').textContent, '晨报')
+  assert.ok(deliveryCard.querySelector('button'))
+  assert.doesNotMatch(deliveryCard.textContent, /自动化 · 消息投递/)
+  assert.match(panel.textContent, /已超时，未发送/)
+  assert.doesNotMatch(panel.textContent, /绑定已有会话|确认绑定|重试/)
+  assert.match(panel.textContent, /当前执行位置 · 日程助手 · 固定/)
+  assert.equal(panel.querySelector('option[value=existing]'), null)
+  if (legacy) {
+    const channel = panel.querySelector('select[aria-label="结果投递"]')
+    await React.act(async () => {
+      channel.value = 'file'
+      channel.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+  } else {
+    assert.equal(panel.querySelector('select'), null)
+    await click('结果投递')
+    assert.equal(panel.querySelector('[role=menuitem][aria-checked=true]').textContent, '仅 DSH 对话')
+    assert.doesNotMatch(panel.textContent, /系统通知/)
+    await click('Lark / 其他 IM')
+    await fill('.ap-delivery [data-host-input]', 'demo|room')
+    const toggle = panel.querySelector('[role=switch]')
+    assert.equal(toggle.getAttribute('aria-checked'), 'true')
+    await React.act(async () => toggle.click())
+    assert.equal(toggle.getAttribute('aria-checked'), 'false')
+    const beforeRefresh = calls.length
+    await click('刷新')
+    assert.match(panel.querySelector('[role=dialog]').textContent, /放弃修改/)
+    await React.act(async () => panel.querySelector('[data-modal-autofocus]').click())
+    assert.equal(calls.length, beforeRefresh)
+    assert.equal(panel.querySelector('[data-host-input]').value, 'demo|room')
+    assert.equal(panel.querySelector('[data-tone=warning]').textContent, '已超时，未发送')
+    await click('结果投递')
+    await click('本地文本文件')
+    await click('投递条件')
+    await click('成功且内容变化')
+    assert.equal(panel.querySelectorAll('[aria-haspopup=menu][aria-expanded=false]').length, 2)
+  }
+  await click('运行记录')
+  assert.ok(!mount.querySelector('.ap-delivery'))
+  await click('消息投递')
+  assert.match(mount.textContent, /有未保存的修改/)
   await click('保存投递')
+  assert.equal(calls.at(-1).id, 't')
   assert.equal(calls.at(-1).route.channel, 'file')
+  if (!legacy) {
+    const beforeTest = calls.length
+    await click('测试投递')
+    assert.match(mount.querySelector('[role=dialog]').textContent, /向 本地文件 发送测试内容/)
+    await React.act(async () => mount.querySelector('[data-modal-autofocus]').click())
+    assert.equal(calls.length, beforeTest)
+  }
+  assert.equal(calls.at(-1).route.condition, legacy ? 'success' : 'changed')
+  assert.equal(calls.at(-1).target, undefined)
+  assert.match(mount.textContent, /当前执行位置 · 日程助手 · 固定/)
   await renderSlot('conversation.session.header.actions', 'aux')
   mount.querySelector('button').click()
   assert.equal(selectedPanel, 'dsh-personal-context-agents')

@@ -286,7 +286,7 @@ Create and switch boards in the board header. Existing tasks belong to the defau
 
 ## Scheduled tasks
 
-In DSH 0.3.0-alpha.1 and 0.3.0-rc.1, go to **Settings → Agent Plus → 自动化 · 执行位置与消息投递** to change the execution session and configure an optional IM, local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
+In DSH 0.3.0-rc.4, select an existing task in Automation and open **消息投递** to view the current execution location and configure an optional IM, local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
 
 On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler and the same IM routes configured for the profile. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
 

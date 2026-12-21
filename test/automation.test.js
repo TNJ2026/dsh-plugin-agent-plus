@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { schedulePublishers } from '../lib/feature-settings.js'
@@ -180,4 +180,77 @@ test('native delivery needs the complete scheduler API before enabling native ro
       else assert.equal(state.native, true)
     } finally { release() }
   }
+})
+
+test('delivery settings only show current sessions and reject all execution location changes', async t => {
+  const { registerDelivery } = await import('../automation/delivery.js')
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-binding-'))
+  t.after(() => {
+    schedulePublishers.delete(dir)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  schedulePublishers.set(dir, { manager: { describe: () => ({}) } })
+  const edits = []
+  const services = {
+    schedule: {
+      view: async () => ({ id: 'task' }),
+      edit: async op => { edits.push(op); return {} },
+      catalog: async () => [{ id: 'task', target: { kind: 'session', sessionId: 'active' } }],
+    },
+    workspaceRegistry: { list: () => [{ title: '项目', sessionIds: ['active', 'other', 'archived', 'disabled'] }], archivedSessionIds: ['archived'] },
+  }
+  let handler
+  registerDelivery({ connection: { fetch: { register: route => { handler = route.fetch } } } },
+    { profileContext: { dir }, get: key => services[key] },
+    { bySession: id => id === 'disabled' ? { enabled: false } : undefined })
+  const request = body => handler(new Request('http://localhost/delivery', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }))
+  const result = await (await request({ action: 'list' })).json()
+  assert.deepEqual(result.sessions, [{ sessionId: 'active', label: '项目 · active' }])
+  for (const target of [{ kind: 'new' }, { kind: 'new_once' }, { kind: 'session', sessionId: 'other' }]) {
+    assert.equal((await request({ action: 'move', id: 'task', expectedUpdatedAt: 'v1', target })).status, 400)
+  }
+  assert.deepEqual(edits, [])
+})
+
+test('delivery history covers a rolling week, prunes idle failures and keeps change detection across restart', async t => {
+  const { deliveryManager } = await import('../automation/delivery.js')
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-week-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const now = Date.now()
+  const week = 7 * 86400000
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now })
+  const folder = join(dir, 'personal-context', 'deliveries')
+  mkdirSync(folder, { recursive: true })
+  const log = join(folder, 'history.json')
+  const read = () => JSON.parse(readFileSync(log, 'utf8'))
+  const rows = Array.from({ length: 301 }, (_, i) => ({ id: 'a', at: now - i, op: String(i), status: 'sent' }))
+  writeFileSync(log, JSON.stringify([...rows, { id: 'a', at: now - week, status: 'failed', body: 'old' }]))
+  let stop
+  const ctx = { effect(register) { stop = register() }, get: name => name === 'im' && {
+    send: async (_, body) => ({ status: body === 'first' ? 'confirmed' : 'failed' }),
+  } }
+  const signal = new AbortController().signal
+  const publishers = new Map()
+  const manager = deliveryManager(ctx, dir, [], publishers)
+  assert.equal(manager.describe('a').history.length, 301)
+  assert.deepEqual(read(), rows)
+  await manager.handle({ action: 'save', id: 'b', version: manager.describe('b').version,
+    route: { enabled: true, channel: 'im', condition: 'changed', destination: 'mock|demo' } }, signal)
+  const publisher = publishers.get('b')
+  assert.equal(await publisher.deliver('first', 'ok', signal), 'sent')
+  assert.equal(await publisher.deliver('second', 'err', signal), 'failed')
+  const retry = { action: 'retry', id: 'b', version: manager.describe('b').version, op: 'err' }
+  t.mock.timers.tick(week - 1)
+  assert.equal(read()[0].body, 'second')
+  t.mock.timers.tick(1)
+  assert.deepEqual(read(), [])
+  assert.equal(manager.status('ok'), undefined)
+  await assert.rejects(manager.handle(retry, signal), /只能重试/)
+  stop()
+  const restarted = new Map()
+  deliveryManager(ctx, dir, [], restarted)
+  assert.equal(await restarted.get('b').deliver('first', 'repeat', signal), 'skipped')
+  stop()
 })

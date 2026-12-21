@@ -6,13 +6,13 @@ On DSH 0.2.3-alpha.4, enabling the plugin and restarting adds run records to the
 
 ## Native delivery settings
 
-On DSH 0.3.0-alpha.1 and 0.3.0-rc.1 select an existing task in Settings → Agent Plus → 自动化 · 执行位置与消息投递. Save the execution location separately. Keep the current session, create one and reuse it, create one per run, or select a workspace session including an enabled agent’s primary session.
+On DSH 0.3.0-rc.4, select a saved task in Automation and open **消息投递** in its details. IM delivery also requires the global **定时任务 IM 投递** switch in Agent Plus settings. Local files and system notifications work independently of that switch. The current execution location is read-only. Manage the execution location and the working directory in DSH Automation. Saving delivery settings leaves the execution location unchanged.
 
 One additional destination is available per task. Enter an admitted IM address as `bot ID|chat ID`. Local files use hashed delivery IDs in `personal-context/deliveries` under the profile. macOS notifications include the first 220 characters and require system permissions. The test button sends test content to the saved destination.
 
 Select success, failure, every completion, changed content or important results. Failures send a status only. Importance checks send successful replies to the default model and may incur charges. Change detection compares the reply digest with the most recent successful delivery on that route in the retained log. Saved settings override YAML for the same task and leave the patch intact.
 
-The local log retains 300 outcomes and shows up to 15 per task. Confirmed failures retain the reply for retry to the unchanged destination. Check uncertain outcomes at the destination.
+Expand **Recent deliveries** to see all outcomes for this task over the last seven days. The local log and failed message bodies expire after seven days. Delivered text files are unaffected. Change detection keeps a separate digest of the last successful delivery. Confirmed failures retain the reply for retry to the unchanged destination. Check uncertain outcomes at the destination.
 
 ## Run an approved script
 
