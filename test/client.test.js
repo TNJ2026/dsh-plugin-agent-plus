@@ -73,7 +73,8 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   let toolSearch = { enabled: false, tools: ['mcp__*'], supported: true }
   let cacheStatsV2 = false
   let cacheFails = false
-  const flags = { promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
+  const cacheOptions = { previewThreshold: 6000, previewTokens: 4096 }
+  const flags = { cacheContentPreview: false, promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
     if (url.endsWith('/prompt-cache')) {
       if (cacheFails) return Response.json({ error: 'retry' }, { status: 500 })
@@ -104,11 +105,12 @@ test('client shows approvals and validation errors, preserves drafts, and follow
     }
     if (url.endsWith('/settings')) {
       if (options.method === 'POST') {
-        const { key, enabled } = JSON.parse(options.body)
+        const { key, enabled, value } = JSON.parse(options.body)
         if (key === 'skillReviewEnabled') return Response.json({ error: '测试写入失败' }, { status: 500 })
-        flags[key] = enabled
+        if (value !== undefined) cacheOptions[key] = value
+        else flags[key] = enabled
       }
-      return Response.json({ values: flags, toolSearchSupported: false, tools: ['mcp__*'],
+      return Response.json({ values: flags, cacheOptions, toolSearchSupported: false, tools: ['mcp__*'],
         limits: { batchTurns: 9, memoryDaily: 11, skillDaily: 6, minToolCalls: 4 } })
     }
     if (url.endsWith('/tool-search')) {
@@ -151,7 +153,13 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 14)
+  assert.equal(switches.length, 15)
+  assert.equal(switchFor('长内容按需读取').checked, false)
+  assert.doesNotMatch(mount.textContent, /触发长度|预览长度/)
+  await React.act(async () => switchFor('长内容按需读取').click())
+  assert.equal(flags.cacheContentPreview, true)
+  assert.equal(mount.querySelector('select[aria-label="触发长度"]').value, '6000')
+  assert.equal(mount.querySelector('select[aria-label="预览长度"]').value, '4096')
   const stats = mount.querySelector('.ap-cache')
   assert.match(stats.textContent, /75\.0%.*1 次未估价/)
   assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', 'CNY 0.03', 'CNY 0.00', 'CNY 0.10', 'CNY 0.03', 'CNY 0.07'])

@@ -1043,7 +1043,7 @@ test('interrupted claims are reconciled from durable splices and ignore resumed 
 })
 
 test('Agent Plus switches persist independently, reuse tool search and ignore retired context settings', async t => {
-  const host = await mount(t, [], {}, { values: { memory: false, soul: false, user: false } })
+  const host = await mount(t, [], {}, { values: { memory: false, soul: false, user: false, cacheWebPreview: true, cacheTextPreview: true } })
   const state = async () => (await host.request('settings')).json()
   const toggle = async (key, enabled) => {
     const response = await host.request('settings', { key, enabled })
@@ -1051,7 +1051,21 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 15)
+  assert.equal(Object.keys(initial.values).length, 16)
+  assert.equal(initial.cacheOptions.previewThreshold, 6000)
+  for (const key of ['cacheWebPreview', 'cacheTextPreview']) {
+    assert.equal(Object.hasOwn(initial.values, key), false)
+    assert.equal((await host.request('settings', { key, enabled: true })).status, 400)
+  }
+  assert.equal(initial.values.cacheContentPreview, false)
+  await toggle('cacheContentPreview', true)
+  assert.equal(featureSettings(host.dir, {}).enabled('cacheContentPreview'), true)
+  await toggle('cacheContentPreview', false)
+  for (const [key, value] of Object.entries({ previewThreshold: 12000, previewTokens: 8192 })) {
+    assert.equal((await host.request('settings', { key, value })).status, 200)
+    assert.equal(featureSettings(host.dir, {}).option(key), value)
+    assert.equal((await host.request('settings', { key, value: -1 })).status, 400)
+  }
   assert.equal(initial.values.cacheScheduledOffload, false)
   await toggle('cacheScheduledOffload', true)
   assert.equal(featureSettings(host.dir, {}).enabled('cacheScheduledOffload'), true)

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
@@ -30,7 +30,7 @@ test('web_read keeps its common prompt small and describes search and explicit r
 })
 
 test(
-  'real DSH web_fetch pages round trip once, stay session private and charge only visible input',
+  'real DSH web_fetch and Markdown results round trip, stay session private and charge only visible input',
   {
     skip: !existsSync(runtime) && 'requires built DSH_ROOT',
   },
@@ -71,7 +71,15 @@ test(
     await ctx.plugin(await import(runtime), { search: false })
     ctx.provide('profileContext', { dir })
     let enabled = true
-    const pages = installWebPages(ctx, () => enabled)
+    let previewLimit = 4096
+    const markdown = '# 文档\r\n' + '文件内容和代码 📚\n'.repeat(1600) + '## 尾部\r\n最终答案 42'
+    ctx.tools.register({
+      name: 'fixture_markdown', environment: 'independent', description: 'Read a Markdown fixture.',
+      parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+      async execute() { return markdown },
+    })
+    const pages = installWebPages(ctx, () => enabled, () => previewLimit)
     const agent = {
       id: 'web',
       session: { id: 'web', requestContext: () => undefined },
@@ -258,8 +266,44 @@ test(
       'search',
     )
     assert.equal(hits, 3)
+    for (const size of [2048, 8192]) {
+      previewLimit = size
+      const text = await call('web_fetch', { url })
+      assert.ok(webTokens(text) <= size && webTokens(text) > size - 100)
+      previewLimit = 4096
+      assert.equal(pages.measure('web', [{ role: 'tool', content: [{ type: 'text', text }] }])[0].size, webTokens(text))
+    }
     enabled = false
     assert.equal(await call('web_fetch', { url }), full)
+    assert.equal(await call('fixture_markdown', {}), markdown)
+    enabled = true
+    const preview = await call('fixture_markdown', {})
+    assert.match(preview, /^ToolText preview /)
+    assert.ok(webTokens(preview) <= 4096)
+    assert.ok(!preview.includes('最终答案'))
+    const saved = /^ToolText preview (\S+)/.exec(preview)[1]
+    const recall = args => call('web_read', { page: saved, ...args })
+    previewLimit = 2048
+    const lines = await recall({ line: 1602, lastLine: 1603 })
+    assert.ok(lines.endsWith('## 尾部\r\n最终答案 42'))
+    assert.ok((await recall({ line: 1 })).endsWith('# 文档\r\n'))
+    assert.match(await recall({ line: 1604 }), /unavailable/)
+    assert.match(await recall({ line: 2, lastLine: 1 }), /unavailable/)
+    assert.match(await recall({ line: 2, keyword: '文档' }), /unavailable/)
+    const search = await recall({ keyword: '最终答案' })
+    assert.match(search, /最终答案 42/)
+    const excerpt = await recall({ offset: markdown.indexOf('##'), end: markdown.indexOf('最终答案') })
+    assert.ok(excerpt.endsWith('## 尾部\r\n'))
+    const items = pages.measure('web', [preview, lines, search, excerpt].map(text =>
+      ({ role: 'tool', content: [{ type: 'text', text }] })))
+    assert.deepEqual(items.map(i => i.mode), ['range','search','range','preview'])
+    assert.ok(items.every(i => i.tool === 'fixture_markdown'))
+    assert.equal(items.at(-1).saved, webTokens(markdown) - webTokens(preview))
+    agent.session.id = 'other'
+    assert.match(await recall({ line: 1 }), /unavailable/)
+    agent.session.id = 'web'
+    enabled = false
+    assert.ok((await recall({ line: 1603 })).endsWith('最终答案 42'))
     const book = ledger(dir, 'CNY')
     const web = pages.measure('web', messages.slice(0, 2))
     assert.equal(web.length, 2)
@@ -293,3 +337,84 @@ test(
     assert.equal(ledger(dir, 'CNY').report().periods[1].totals.normal.webReadRequests, 1)
   },
 )
+
+test('web and text share the same minimum threshold and preview budget', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-threshold-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let post, budget = 4096, threshold = 6000
+  installWebPages({
+    profileContext: { dir },
+    inject(_, mount) {
+      mount({ tools: { register() {} }, on(event, handler) { if (event === 'tools/post-execute') post = handler } })
+    },
+  }, () => true, () => budget, undefined, () => threshold)
+  const accept = { kind: 'accept' }
+  async function run(size, name = 'read') {
+    const text = ' test'.repeat(size)
+    assert.equal(webTokens(text), size)
+    const value = name === 'web_fetch' ? { url: 'https://example.org', statusCode: 200, body: { content: text } } : text
+    return post({ name, agent: { session: { id: 'threshold' } } },
+      { value, content: [{ type: 'text', text }] }, () => accept)
+  }
+  assert.equal(await run(5999), accept)
+  assert.deepEqual(readdirSync(dir), [])
+  for (const [cap, size] of [[4096, 6000], [2048, 6000], [8192, 8193]]) {
+    budget = cap
+    assert.equal(await run(size - 1), accept)
+    const preview = (await run(size)).content[0].text
+    assert.match(preview, /^ToolText preview /)
+    assert.ok(webTokens(preview) <= cap)
+  }
+  budget = 4096
+  assert.equal(await run(5999, 'web_fetch'), accept)
+  assert.match((await run(6000, 'web_fetch')).content[0].text, /^WebPage preview /)
+  threshold = 12000
+  for (const tool of ['web_fetch', 'read']) {
+    assert.equal(await run(11999, tool), accept)
+    assert.ok(webTokens((await run(12000, tool)).content[0].text) <= budget)
+  }
+})
+
+test('long text is opt-in, preserves tool policy and falls back to the original result', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tool-text-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let post, enabled = false, visible = true, warnings = 0
+  installWebPages({
+    profileContext: { dir },
+    logger: { warn() { warnings++ } },
+    inject(_, mount) {
+      mount({
+        tools: { register() {}, get: () => visible },
+        on(event, handler) { if (event === 'tools/post-execute') post = handler },
+      })
+    },
+  }, () => enabled, () => 2048)
+  const exec = { name: 'bash', agent: { session: { id: 'local' } } }
+  const text = 'line with long output\n'.repeat(1800)
+  const result = { content: [{ type: 'text', text }, { type: 'text', text: 'final' }] }
+  const accept = { kind: 'accept' }
+  const run = (e = {}, r = {}, decision = accept) => post({ ...exec, ...e }, { ...result, ...r }, () => decision)
+  assert.equal(await run(), accept)
+  enabled = true
+  for (const e of [{ name: 'web_read' }, { name: 'web_fetch' }, { parent: {} }, { agent: {} },
+    { signal: AbortSignal.abort() }]) assert.equal(await run(e), accept)
+  for (const r of [{ isError: true }, { content: [...result.content, { type: 'image' }] },
+    { content: [{ type: 'text', text: 'short' }] }, { content: [{ type: 'text', text: text + '\0' }] }])
+    assert.equal(await run({}, r), accept)
+  for (const decision of [{ kind: 'deny' }, { kind: 'accept', content: [] }, { kind: 'accept', value: 'redacted' }])
+    assert.equal(await run({}, {}, decision), decision)
+  visible = false
+  assert.equal(await run(), accept)
+  assert.deepEqual(readdirSync(dir), [])
+  visible = true
+  const preview = (await run()).content[0].text
+  assert.ok(webTokens(preview) <= 2048)
+  assert.match(preview, /^ToolText preview /)
+  const file = join(dir, readdirSync(dir, { recursive: true }).find(x => x.endsWith('.json')))
+  assert.equal(JSON.parse(readFileSync(file)).text, text + '\nfinal')
+  assert.equal(statSync(file).mode & 0o077, 0)
+  rmSync(join(dir, 'personal-context'), { recursive: true })
+  writeFileSync(join(dir, 'personal-context'), 'not a directory')
+  assert.equal(await run(), accept)
+  assert.equal(warnings, 1)
+})
