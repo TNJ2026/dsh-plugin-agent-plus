@@ -11,3 +11,7 @@ dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#codex/mar
 重启 Desktop，在插件市场的已安装页检查更新，选择 Agent Plus 的更新按钮。升级沿用当前配置档案。无需卸载插件或清空个人上下文。直接安装本地压缩包会切换来源，停止跟踪本分支。
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
+
+## 0.38.1
+
+缓存统计标题移除“北京时间”，无状态提示时不再占用额外空间。保留监测关闭、本次启动以来及续期中的提示。
