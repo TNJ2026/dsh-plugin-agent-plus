@@ -11,11 +11,13 @@ import { featureSettings } from '../lib/feature-settings.js'
 import { forecast, history } from '../lib/prompt-cache/offload-cost.js'
 import { digest, checkCitations, recordEvidence } from '../lib/prompt-cache/web-evidence.js'
 
+import { newsReview, outsideWindow } from '../lib/prompt-cache/news-review.js'
+
 const config = { provider: 'deepseek-official', model: 'deepseek-flash' }
 const now = Date.UTC(2026, 11, 20)
 const text = text => ({ type: 'text', text })
 const body = 'river blue garden '.repeat(6000) + ' END-MARKER-海🌊'
-function setup(t, { gap = 3600000, kind = 'schedule', enabled = true, header = {}, read = true, mixed = false } = {}) {
+function setup(t, { gap = 3600000, kind = 'schedule', enabled = true, header = {}, read = true, mixed = false, prompt = 'new' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ap-archive-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const events = [], messages = []
@@ -47,7 +49,7 @@ function setup(t, { gap = 3600000, kind = 'schedule', enabled = true, header = {
     send('turn/start')
     send('step/start', {}, gap + 1)
     if (mixed) send('user/message', {source:{kind:'user'}})
-    const user = { role: 'user', id: 'scheduled', source: {kind}, content: [text('new')] }
+    const user = { role: 'user', id: 'scheduled', source: {kind}, content: [text(prompt)] }
     messages.push(user)
     send('user/message', user, now)
     return session.deriveMessages()
@@ -201,4 +203,60 @@ test('respect missing or explicitly disabled pricing', () => {
   const args = [config, now, 0.1, 200000, 400000]
   assert.equal(forecast(...args, { routes:[], deepseekOfficialPricing:false }), undefined)
   assert.equal(forecast(...args, { routes:[config], deepseekOfficialPricing:true }), undefined)
+})
+
+test('news dates use Beijing time, a rolling cutoff, year rollover and explicit offsets', () => {
+  assert.equal(outsideWindow('12 月 18 日', now), true)
+  assert.equal(outsideWindow('12月19日', now), false)
+  assert.equal(outsideWindow('2026年12月19日 07:59', now), true)
+  assert.equal(outsideWindow('2026-12-19 08:00', now), false)
+  assert.equal(outsideWindow('2026-12-19T00:01:00Z', now), false)
+  assert.equal(outsideWindow('2026-12-19T00:01:00+08:00', now), true)
+  assert.equal(outsideWindow('12月21日', now), true)
+  assert.equal(outsideWindow('12月18日公告，12月20日新增消息', now), false)
+  assert.equal(outsideWindow('12月31日', Date.UTC(2027,0,1)), false)
+  assert.equal(outsideWindow('1月1日', Date.UTC(2026,11,30)), true)
+  assert.equal(outsideWindow('未注明日期', now), false)
+})
+
+test('scheduled daily news rejects old sources before writing and accepts a corrected report', t => {
+  const f = setup(t, {prompt:'今日 AI 新闻早报，最近24小时'})
+  f.add('web_search',[text(body)])
+  const view = f.begin()
+  f.api.dispatch({sessionId:'s',messages:view})
+  const exec = {agent:{session:f.session},name:'write',arguments:{file_path:'brief.html',
+    content:'<h2>本周回顾</h2><a href="https://example.org/old">old</a>'}}
+  const next = () => 'passed'
+  const result = f.api.beforeWrite(exec,next)
+  assert.equal(result.kind,'deny')
+  assert.match(result.reason,/非本次来源/)
+  assert.match(result.reason,/周报/)
+  f.send('assistant/message',{message:{content:[{type:'tool-call',id:'q',name:'web_search'}]}})
+  f.send('tool/result',{message:{toolCallId:'q'},meta:{sources:[
+    {url:'https://example.org/y',title:'报道',snippet:'2026-12-18 12:00'},
+    {url:'https://example.org/n',title:'更新',snippet:'2026-12-20 07:30'},
+  ]}})
+  exec.arguments.content = '<h2>消息</h2><a href="https://example.org/y">昨天</a>'
+  assert.match(f.api.beforeWrite(exec,next).reason,/当期依据/)
+  exec.arguments.content = '<h2>今日消息</h2><a href="https://example.org/n">今日</a>'
+  assert.equal(f.api.beforeWrite(exec,next),'passed')
+  exec.arguments.content += '</article><footer>覆盖 2026-12-18 至 12-20</footer>'
+  assert.equal(f.api.beforeWrite(exec,next),'passed')
+  exec.arguments.content = '<h2>消息</h2><p>没有引用</p>'
+  assert.equal(f.api.beforeWrite(exec,next).kind,'deny')
+  f.send('turn/end')
+  assert.equal(f.api.beforeWrite(exec,next),'passed')
+})
+
+test('ordinary tasks and unrelated file types retain the normal tool pipeline', t => {
+  assert.equal(newsReview({content:[text('每周新闻总结')]}, now),undefined)
+  const f = setup(t)
+  f.add('web_search',[text(body)])
+  f.begin()
+  const exec = {agent:{session:f.session},name:'write',arguments:{file_path:'a.html',content:'no sources'}}
+  assert.equal(f.api.beforeWrite(exec,()=>true),true)
+  const review = newsReview({content:[text('今日早报')]},now)
+  assert.deepEqual(review.validate('今日无重大更新',new Map(),true),[])
+  assert.deepEqual(review.validate('修改样式',new Map(),false),[])
+  assert.match(review.validate('[昨天](https://example.com/)',new Map([['https://example.com/','failed']]),true)[0],/失败/)
 })
