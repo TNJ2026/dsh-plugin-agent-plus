@@ -388,6 +388,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (url.endsWith('/delivery')) {
       const op = JSON.parse(options.body)
       calls.push(op)
+      if (op.action === 'results') return Response.json({ results: [
+        { scheduledAt: op.times[0], status: 'completed', reply: '执行完成\n第二行\n第三行\n第四行' },
+      ] })
       return Response.json({ tasks: [{ id: 't', title: '晨报', version: '1', history: [{ op: 'expired-run', at: Date.now(), status: 'expired' }, { op: 'old-run', at: 0, status: 'sent' }], target: { kind: 'session', sessionId: 'existing' },
         rule: op.route ?? { enabled: false, channel: 'session', condition: 'success' } }],
         sessions: [{ sessionId: 'existing', label: '日程助手 · 固定' }] })
@@ -781,6 +784,29 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
         <button id="detail-rule-tab" role="tab" aria-selected="true">任务规则</button>
         <button id="detail-records-tab" role="tab" aria-selected="false">运行记录</button>
       </div><div role="tabpanel" class="nativeScroll"></div><footer>保存规则</footer></aside>` } }))))
+  const history = mount.querySelector('.nativeScroll')
+  await React.act(async () => {
+    history.id = 'detail-records-panel'
+    history.innerHTML = `<div class="host_deliveryBody">
+    <time datetime="2026-12-21T00:00:00.000Z">08:00</time><button>打开会话</button>
+    <p class="host_savedPrompt">历史提示词</p><button class="host_savedPromptToggle">展开</button>
+  </div>`
+  })
+  assert.match(history.textContent, /执行完成/)
+  assert.doesNotMatch(history.textContent, /第四行/)
+  await click('展开结果')
+  assert.match(history.textContent, /第四行/)
+  await click('收起结果')
+  assert.doesNotMatch(history.textContent, /第四行/)
+  const display = selector => window.getComputedStyle(history.querySelector(selector)).display
+  assert.equal(display('p'), 'none')
+  assert.equal(display('button.host_savedPromptToggle'), 'none')
+  assert.notEqual(display('time'), 'none')
+  assert.notEqual(display('button:first-of-type'), 'none')
+  await React.act(async () => { history.id = 'detail-rule-panel' })
+  assert.equal(history.querySelector('.ap-run-result'), null)
+  assert.notEqual(display('p'), 'none')
+  history.replaceChildren()
   const row = mount.querySelector('[aria-controls="detail"]')
   const switchTask = id => React.act(async () => row.setAttribute('aria-describedby', 'detail-metadata-' + id))
   await switchTask('missing')

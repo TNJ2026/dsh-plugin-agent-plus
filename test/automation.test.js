@@ -206,6 +206,40 @@ test('delivery settings only show current sessions and reject all execution loca
   const request = body => handler(new Request('http://localhost/delivery', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
+  const time = '2026-12-21T00:00:00.000Z'
+  const next = '2026-12-22T00:00:00.000Z'
+  const run = { messageId: 'm', targetSessionId: 'active', scheduledAt: time, prompt: 'report' }
+  const reminder = ['[SCHEDULE REMINDER]', 'This is a scheduled message from the user', 'schedule_id_json: "task"',
+    'occurrence_at: ' + time, 'reminder_prompt_json: "report"'].join('\n')
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'user/message', data: { id: 'm', content: [{ type: 'text', text: reminder }], source: { kind: 'schedule' } } },
+    { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'answer' }] } } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: 'private' }] } } },
+  ]
+  const mode = kind => ({ type: 'user/message', data: { id: kind, source: { kind }, content: [{ type: 'text', text: 'notice' }] } })
+  events.splice(2, 0, mode('ptc-mode'), mode('model-selection'))
+  let reads = 0
+  services.sessions = { get: id => id === 'active' && { snapshotEvents() { reads++; return events } } }
+  services.schedule.history = async ({ before }) => before ? { records: [run] }
+    : { records: [{ ...run, messageId: 'other', scheduledAt: next }], nextBefore: 'older' }
+  const action = { action: 'results', id: 'task', times: [time, next] }
+  assert.equal((await request({ ...action, targetSessionId: 'different' })).status, 400)
+  assert.deepEqual((await (await request(action)).json()).results, [
+    { scheduledAt: next, status: 'unavailable' },
+    { scheduledAt: time, status: 'completed', reply: 'answer' },
+  ])
+  assert.equal(reads, 1)
+  events.push({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0,
+    inserted: [{ id: 'other', content: [{ type: 'text', text: 'canceled reminder' }] }] } },
+  { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } })
+  assert.equal((await (await request(action)).json()).results[0].status, 'canceled')
+  events.splice(2, 0, mode('user'))
+  const mixed = await (await request(action)).json()
+  assert.deepEqual(mixed.results.find(r => r.scheduledAt === time), { scheduledAt: time, status: 'ambiguous' })
+  services.schedule.history = async () => ({ records: [run, { ...run, messageId: 'duplicate' }] })
+  assert.deepEqual(await (await request(action)).json(), { results: [] })
   const result = await (await request({ action: 'list' })).json()
   assert.deepEqual(result.sessions, [{ sessionId: 'active', label: '项目 · active' }])
   for (const target of [{ kind: 'new' }, { kind: 'new_once' }, { kind: 'session', sessionId: 'other' }]) {

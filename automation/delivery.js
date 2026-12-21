@@ -1,3 +1,6 @@
+import { inboxTrace } from '../lib/agent-delegation.js'
+import { observeSchedule } from './native-results.js'
+import { inspectSession } from '../lib/session-observation.js'
 import { sendIm } from '../lib/send-im.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -18,6 +21,7 @@ const route = z.object({
 const id = z.string().min(1).max(256)
 const input = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
+  z.strictObject({ action: z.literal('results'), id, times: z.array(z.iso.datetime({ offset: true })).min(1).max(100) }),
   z.strictObject({ action: z.literal('save'), id, version: z.string(), route }),
   z.strictObject({ action: z.literal('test'), id, version: z.string() }),
   z.strictObject({ action: z.literal('retry'), id, version: z.string(), op: id }),
@@ -183,6 +187,62 @@ export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
   }
 }
 
+// Resolve session and message IDs from the scheduler, never from browser input.
+// A reused session can have many records. Read its events once per request.
+async function executionResults(ctx, schedule, { id, times }, signal) {
+  const wanted = new Set(times)
+  const runs = new Map()
+  const seen = new Set()
+  let before
+  do {
+    signal.throwIfAborted()
+    const page = await schedule.history({ id, limit: 100, ...(before && { before }) })
+    if (!page.records) throw new Error('History unavailable')
+    for (const run of page.records) {
+      if (!wanted.has(run.scheduledAt)) continue
+      // A time that identifies more than one run is unsafe to display.
+      runs.set(run.scheduledAt, runs.has(run.scheduledAt) ? null : run)
+    }
+    before = page.nextBefore
+    if (seen.has(before)) break
+    seen.add(before)
+  } while (before && runs.size < wanted.size)
+
+  const groups = new Map()
+  for (const run of runs.values()) {
+    if (!run?.targetSessionId || !run.messageId) continue
+    const group = groups.get(run.targetSessionId) ?? []
+    group.push(run)
+    groups.set(run.targetSessionId, group)
+  }
+  const results = []
+  for (const [sessionId, group] of groups) {
+    signal.throwIfAborted()
+    try {
+      // Display only: these DSH mode notices are not user instructions.
+      // Keep the stricter forwarding policy in nativeResults unchanged.
+      const events = await inspectSession(ctx, sessionId, session => session.snapshotEvents().filter(event =>
+        event.type !== 'user/message' || !['ptc-mode', 'model-selection'].includes(event.data.source?.kind)), signal)
+      for (const run of group) {
+        const result = observeSchedule(events, id, run)
+        let status = result?.status ?? 'unavailable'
+        // A canceled inbox entry never becomes a user/message.
+        if (!result) {
+          for (const step of inboxTrace(events, run.messageId, undefined, entry => entry.id)) {
+            if (step.canceled) { status = 'canceled'; break }
+          }
+        }
+        results.push({ scheduledAt: run.scheduledAt, status,
+          ...(result?.status === 'completed' && { reply: result.reply }) })
+      }
+    } catch {
+      signal.throwIfAborted()
+      // An unavailable session must not hide results from other sessions.
+    }
+  }
+  return { results }
+}
+
 export function registerDelivery(web, ctx, managed) {
   const reply = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } })
   web.connection.fetch.register({
@@ -196,6 +256,7 @@ export function registerDelivery(web, ctx, managed) {
       const manager = schedulePublishers.get(ctx.profileContext.dir)?.manager
       if (!manager || !schedule) return reply({ error: '原生自动化投递服务尚未就绪。' }, 503)
       try {
+        if (value.action === 'results') return reply(await executionResults(ctx, schedule, value, request.signal))
         let outcome
         if (value.action !== 'list') {
           const task = await schedule.view({ id: value.id })
