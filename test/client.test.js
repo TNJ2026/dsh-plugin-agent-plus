@@ -74,7 +74,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   let cacheStatsV2 = false
   let cacheFails = false
   const cacheOptions = { previewThreshold: 6000, previewTokens: 4096 }
-  const flags = { cacheContentPreview: false, promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
+  const flags = { cacheContentPreview: true, cacheScheduledOffload: true, promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
     if (url.endsWith('/prompt-cache')) {
       if (cacheFails) return Response.json({ error: 'retry' }, { status: 500 })
@@ -153,14 +153,12 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 15)
-  assert.equal(switchFor('长内容按需读取').checked, false)
+  assert.equal(switches.length, 14)
+  assert.equal(switchFor('长内容按需读取'), undefined)
+  assert.equal(switchFor('定时任务旧网页卸载'), undefined)
   assert.doesNotMatch(mount.textContent, /触发长度|预览长度/)
-  await React.act(async () => switchFor('长内容按需读取').click())
-  assert.equal(flags.cacheContentPreview, true)
-  assert.equal(mount.querySelector('select[aria-label="触发长度"]').value, '6000')
-  assert.equal(mount.querySelector('select[aria-label="预览长度"]').value, '4096')
   const stats = mount.querySelector('.ap-cache')
+  assert.doesNotMatch(stats.querySelector('.ap-cache-head').textContent, /北京时间/)
   assert.match(stats.textContent, /75\.0%.*1 次未估价/)
   assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', 'CNY 0.03', 'CNY 0.00', 'CNY 0.10', 'CNY 0.03', 'CNY 0.07'])
   assert.match(stats.textContent, /节省 75.0%.*未命中分析（2 次请求）.*仅追加消息.*工具声明/)
