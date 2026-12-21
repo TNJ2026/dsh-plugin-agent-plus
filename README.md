@@ -12,6 +12,14 @@ dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#release'
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
 
+## 0.38.3
+
+- 在「自动化任务」中选择任务，打开「消息投递」配置目标和条件，展开查看近 7 天的投递记录。Agent Plus 设置保留全局 IM 开关。
+- 「任务运行记录」显示对应回复，长内容可以展开。无法确认归属时会提示查看关联会话。读取历史不会重新执行任务或发送消息。
+- 已在 DSH Desktop 0.3.0-rc.4 验证任务详情页集成。
+
+[查看六张功能截图](https://github.com/TNJ2026/dsh-plugin-agent-plus/tree/main/assets/screenshots)
+
 ## 0.38.2
 
 发行分支改名为 `release`。已使用旧分支安装的用户，请执行上方命令切换一次安装来源。后续更新可直接在插件市场完成。
