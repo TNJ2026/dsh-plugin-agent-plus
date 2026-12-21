@@ -1,0 +1,24 @@
+{
+  "name": "@deepseek-ai/dsh-api-remotes",
+  "version": "0.2.3-alpha.4",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-deque": "*",
+    "@deepseek-ai/dsh-scope": "*",
+    "@deepseek-ai/dsh-util-values": "*"
+  }
+}

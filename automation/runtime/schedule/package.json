@@ -1,0 +1,24 @@
+{
+  "name": "dsh-plugin-agent-plus-schedule-host",
+  "version": "0.2.3-alpha.4",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-brand": "*",
+    "@deepseek-ai/dsh-error": "*",
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-schedule": "*",
+    "@deepseek-ai/dsh-session-persistence": "*",
+    "@deepseek-ai/dsh-storage-domain": "*",
+    "@deepseek-ai/dsh-subagent": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/dsh-util-time": "*",
+    "@deepseek-ai/schemastery": "*",
+    "@js-temporal/polyfill": "*",
+    "zod": "*"
+  }
+}

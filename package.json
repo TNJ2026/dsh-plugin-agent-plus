@@ -1,0 +1,56 @@
+{
+  "name": "dsh-plugin-agent-plus",
+  "version": "0.38.0",
+  "description": "Agent Plus for DeepSeek Harness provides personal context, long-term memory, skill learning, tool search, managed agents, delegation, kanban, scheduling, and training data export.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "!lib/managed-agent-im.js",
+    "cordis.patch.yml",
+    "skills",
+    "automation",
+    "automation.patch.yml",
+    "training"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1",
+    "@huggingface/tokenizers": "0.2.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.6"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml",
+        "./automation.patch.yml"
+      ]
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-input-trigger",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ],
+      "external": [
+        "react"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TNJ2026/dsh-plugin-agent-plus.git"
+  },
+  "homepage": "https://github.com/TNJ2026/dsh-plugin-agent-plus/tree/codex/market"
+}

@@ -1,0 +1,24 @@
+- id: schedule
+  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+- id: api-remotes
+  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+- id: ui-primitives
+  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+- id: ui-schedule
+  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+- insert:
+    - id: personal-schedule
+      name: ./automation/runtime/schedule/index.js
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+    - id: personal-schedule-remotes
+      name: ./automation/runtime/remotes/index.js
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+    - id: personal-schedule-primitives
+      name: ./automation/runtime/primitives/index.js
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+    - id: personal-schedule-ui
+      name: ./automation/runtime/ui/index.js
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+    - id: personal-schedule-im
+      name: ./automation/im-results.js
+      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4' && !requireVersion?.startsWith('0.3.'); })()"
