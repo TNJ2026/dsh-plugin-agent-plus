@@ -79,23 +79,24 @@ test('native automation only forwards a new, attributable result once', async t 
   const receipts = new Map()
   const sent = []
   const publishers = new Map([['task', { from: route.from, send: async (body, op) => {
-    assert.equal(receipts.get(op), 'unknown')
+    assert.equal(receipts.get(op).status, 'unknown')
     sent.push(body)
     return 'sent'
   } }]])
   const ctx = {
     on: () => () => {}, logger: { warn: assert.fail },
     get: name => name === 'sessions' && { get: () => ({ snapshotEvents: () => events }), flush: async () => true },
-    schedule: { history: async () => ({ records: [run, { ...run, deliveredAt: route.from, messageId: 'old' }] }) },
+    schedule: { history: async () => ({ records: [run, { ...run, deliveredAt: new Date(Date.now() - 8 * 86400000).toISOString(), messageId: 'old' }] }) },
     storageDomain: { open: () => ({ close() {}, table: () => ({
       get: key => receipts.get(key), put: (key, value) => receipts.set(key, value),
+      entries: () => receipts.entries(), delete: key => receipts.delete(key),
     }) }) },
   }
   for (let i = 0; i < 2; i++) {
     const close = await nativeResults(ctx, dir, publishers, {})
     await close()
   }
-  assert.deepEqual([...receipts.values()], ['sent'])
+  assert.deepEqual([...receipts.values()].map(row => row.status), ['sent'])
   assert.deepEqual(sent, ['result'])
 })
 

@@ -3,10 +3,15 @@ import { observeDelegation, promptDigest } from '../lib/agent-delegation.js'
 import { readDurableSessionEvents } from '../lib/session-observation.js'
 import { scheduleImEnabled } from '../lib/feature-settings.js'
 
+const receiptStatus = z.enum(['unknown', 'sent', 'failed', 'skipped', 'expired'])
 const spec = {
   name: 'agent_plus_schedule_results', version: 1, layout: 'per-record',
-  tables: { receipts: { valueSchema: z.enum(['unknown', 'sent', 'failed', 'skipped']) } },
+  tables: { receipts: { valueSchema: z.union([receiptStatus, z.object({ status: receiptStatus, at: z.number().nonnegative() })]) } },
 }
+const day = 86400000
+const lookback = 7 * day
+// Keep deduplication receipts through the entire recovery window.
+const retention = lookback
 
 // Match the native 0.3 scheduler message against the immutable delivery history.
 // A batch with multiple tasks must never be forwarded to one task's destination.
@@ -36,39 +41,65 @@ export function observeSchedule(events, id, run) {
 }
 
 export async function nativeResults(ctx, dir, publishers, state) {
-  const start = Date.now()
   const lifetime = new AbortController()
   const domain = await ctx.storageDomain.open(spec)
   const receipts = domain.table('receipts')
   const key = (id, messageId) => 'schedule-' + promptDigest(JSON.stringify([id, messageId]))
+  const remember = (op, status) => receipts.put(op, { status, at: Date.now() })
   state.publication = (id, messageId) => {
-    const status = state.manager?.status(key(id, messageId)) ?? receipts.get(key(id, messageId))
+    const receipt = receipts.get(key(id, messageId))
+    const recent = typeof receipt === 'string' ? receipt : receipt && Date.now() - receipt.at <= retention ? receipt.status : undefined
+    const status = state.manager?.status(key(id, messageId)) ?? recent
     return status && { status }
+  }
+  // Legacy receipts have no time. Give them a full retention period from
+  // migration, so enabling recovery cannot replay an already published run.
+  async function pruneReceipts() {
+    const now = Date.now()
+    for (const [op, receipt] of receipts.entries()) {
+      if (typeof receipt === 'string') await remember(op, receipt)
+      else if (now - receipt.at > retention) await receipts.delete(op)
+    }
   }
   const pending = new Map()
   let timer, running, dirty
   async function discover() {
+    await pruneReceipts()
     for (const [id, publisher] of publishers) {
       const page = await ctx.schedule.history({ id, limit: 100 })
-      for (const run of (page.records ?? []).reverse()) {
+      for (const run of [...(page.records ?? [])].reverse()) {
         const op = key(id, run.messageId)
-        if (!(Date.parse(run.deliveredAt) >= Math.max(start, Date.parse(publisher.from))) ||
+        if (!(Date.parse(run.deliveredAt) >= Math.max(Date.now() - lookback, Date.parse(publisher.from))) ||
             receipts.get(op) || pending.has(op)) continue
-        pending.set(op, { id, run, publisher, attempts: 0 })
+        pending.set(op, { id, run, publisher, attempts: 0, readFailures: 0 })
       }
     }
   }
   async function check(op, entry) {
     const { id, run, publisher } = entry
-    const skip = async () => {
-      await receipts.put(op, 'skipped')
+    const skip = async (status = 'skipped') => {
+      await remember(op, status)
       pending.delete(op)
+      if (status === 'expired') publisher.expire?.(op)
     }
     if (publishers.get(id) !== publisher ||
-        ((!publisher.channel || publisher.channel === 'im') && !scheduleImEnabled(dir, Date.parse(run.deliveredAt))) || Date.now() - Date.parse(run.deliveredAt) > 3600000) return skip()
-    const events = await readDurableSessionEvents(ctx, run.targetSessionId, lifetime.signal)
+        ((!publisher.channel || publisher.channel === 'im') && !scheduleImEnabled(dir, Date.parse(run.deliveredAt)))) return skip()
+    const expired = () => Date.now() - Date.parse(run.deliveredAt) > day
+    let events
+    try {
+      events = await readDurableSessionEvents(ctx, run.targetSessionId, lifetime.signal)
+    } catch {
+      if (lifetime.signal.aborted) return
+      if (expired()) return skip('expired')
+      if (!(entry.readFailures++ % 30)) ctx.logger.warn('暂时无法读取自动化任务的会话记录，将继续确认投递状态。')
+      return
+    }
+    entry.readFailures = 0
     const result = observeSchedule(events ?? [], id, run)
-    if (!result || ['queued', 'running'].includes(result.status)) return
+    if (!result || ['queued', 'running'].includes(result.status)) {
+      if (expired()) return skip('expired')
+      return
+    }
     const failed = ['failed', 'interrupted'].includes(result.status)
     if (result.status !== 'completed' && !failed) return skip()
     if (failed ? !['always', 'failure'].includes(publisher.condition) : publisher.condition === 'failure') return skip()
@@ -76,11 +107,11 @@ export async function nativeResults(ctx, dir, publishers, state) {
     const body = failed ? '自动化任务 ' + id + ' 执行未完成。' : result.reply
     // Claim before calling IM. A crash or transport exception leaves an uncertain
     // receipt and must never cause automatic replay.
-    await receipts.put(op, 'unknown')
+    await remember(op, 'unknown')
     pending.delete(op)
     if (lifetime.signal.aborted) return
     const status = publisher.deliver ? await publisher.deliver(body, op, lifetime.signal) : await publisher.send(body, op)
-    await receipts.put(op, status)
+    await remember(op, status)
   }
   function wake(changed = false) {
     if (lifetime.signal.aborted) return
