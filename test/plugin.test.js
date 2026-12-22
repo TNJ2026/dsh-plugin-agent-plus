@@ -1492,7 +1492,19 @@ test('chat advertises agents only while private CLI catalogs validate agent sett
   }
   const { request } = await mount(t, [], { catalogs, llm, sessionController: {}, sessionQuery: {},
     workspaceRegistry: { get: () => workspace, list: () => [workspace] } })
-  const { cliModels } = await (await request('agents')).json()
+  const keys = ['DSH_CODEX_BIN', 'DSH_CLAUDE_BIN', 'DSH_AGY_BIN']
+  for (const key of keys) {
+    const old = process.env[key]
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old })
+    process.env[key] = join(tmpdir(), randomUUID())
+  }
+  const available = async () => (await (await request('agents')).json()).cliModels
+  assert.deepEqual(await available(), {}, 'stale catalogs cannot expose missing CLIs')
+  process.env.DSH_CODEX_BIN = process.execPath
+  process.env.DSH_AGY_BIN = tmpdir()
+  assert.deepEqual(Object.keys(await available()), ['agent-plus-codex'])
+  for (const key of keys) process.env[key] = process.execPath
+  const cliModels = await available()
   const create = (provider, model) => request('agents', { action: 'create', role: 'Review', name: provider, model: { provider, model } })
   for (const [{ provider, id }] of Object.values(catalogs)) {
     assert.equal(cliModels[provider][0].id, id)

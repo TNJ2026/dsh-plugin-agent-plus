@@ -181,6 +181,8 @@ The model selector lists the current DSH catalog in a dropdown grouped by provid
 
 The **Reasoning effort** (推理等级) menu appears for models that support it. Switching models clears the previous effort selection. To use the profile's current default again, select **Default model** (默认模型) and save. The panel shows the configured choice separately from the primary conversation's current model when available. Existing task conversations keep their own models.
 
+On Windows, macOS and Linux the plugin checks the DSH process `PATH` and common install locations such as `~/.local/bin`, Homebrew and `%APPDATA%\npm`. Windows supports native `.exe` files and standard npm `.cmd` launchers pointing to local JS or EXE targets. JS targets require `node.exe`. Absolute path overrides take precedence. Invalid overrides hide the corresponding option. Detection does not check login status. Connect to fetch models, and restart Desktop after changing environment variables.
+
 ### Codex App Server
 
 1. Install a recent Codex CLI and sign in with ChatGPT using `codex login`. If DSH cannot find the executable, set `DSH_CODEX_BIN` to its absolute path in the DSH host environment and restart DSH.
@@ -235,7 +237,7 @@ Memory and conversation searches are scoped to each agent. Agents in the same wo
 
 ### Use agents in chat
 
-Codex, Claude Code and Antigravity models are listed only in agent settings. The chat picker shows native DSH models and **我的智能体** (My agents).
+Agent settings list only CLI backends whose executables DSH can find. Removing a CLI preserves the saved model without switching backends. The chat picker shows native DSH models and **我的智能体** (My agents).
 
 In a regular conversation, open the model picker and select an agent under **我的智能体** (My agents). The agent runs directly in the current conversation. The selected model, reasoning effort, role, memory and tool restrictions apply while that agent is selected. Switch back to a regular model to stop using the agent.
 

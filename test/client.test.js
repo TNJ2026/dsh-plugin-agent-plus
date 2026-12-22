@@ -567,7 +567,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   const item = { id: 'one', name: '研究助手', role: '市场动态', enabled: true, version: 1, chatSearch: false, primarySearch: true,
     agentPreset: 'dsh-personal-chat', workspaceId: 'demo', model: null, drafts: [], tasks: [], auxiliarySessions: [],
     imAvailable: true, imTargets: [], availableImTargets: ['lark:test|chat-a'] }
-  const catalog = { cliModels: { 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
+  const catalog = { cliModels: { 'agent-plus-claude': [], 'agent-plus-antigravity': [], 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
   const mentionResults = []
@@ -990,9 +990,22 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await click('保存')
   assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'full')
   assert.equal(nativeAccess().checked, true)
+  catalog.cliModels = { 'agent-plus-claude': [] }
   await React.act(async () => nativeAccess().click())
   await click('保存')
   assert.equal(calls.findLast(entry => entry.action === 'edit').nativeAccess, 'restricted')
+  await click('基本信息')
+  const unavailable = mount.querySelector('.ag-models')
+  await React.act(async () => {
+    unavailable.open = true
+    unavailable.dispatchEvent(new window.Event('toggle'))
+  })
+  const selector = unavailable.querySelector('select[aria-label="执行后端"]')
+  assert.deepEqual([...selector.options].filter(o => !o.hidden).map(o => o.textContent), ['DSH 原生模型', 'Claude Code'])
+  assert.match(unavailable.textContent, /原模型设置已保留/)
+  assert.doesNotMatch(unavailable.textContent, /连接 Codex/)
+  await click('保存')
+  assert.equal(calls.findLast(entry => entry.action === 'edit').model.provider, 'agent-plus-codex')
   await click('关闭面板')
   await click('新建智能体')
   assert.equal(nativeAccess(), undefined)
