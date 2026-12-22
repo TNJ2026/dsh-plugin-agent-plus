@@ -49,8 +49,8 @@ To use Personal Assistant for new conversations by default, open **Settings → 
 ### Try personal memory
 
 1. Open **Settings → Agent Plus** and enable **Memory search** (记忆检索) and **In-chat memory proposals** (聊天中的记忆提议).
-2. Choose **Personal Assistant** (个人助手) and send a message. Open **Personal Context** (个人上下文) in the tabs above the conversation.
-3. Add a preference to **User**, such as “Use metric units,” and save it. Start another Personal Assistant session to see the change. Each chat takes a snapshot when you send its first message.
+2. In the same settings page, open **Personal Context → User**, add a preference such as “Use metric units,” and save it.
+3. Start a **Personal Assistant** (个人助手) chat and send a message. Open **Personal Context** (个人上下文) above the conversation to check the read-only snapshot.
 4. To keep a project convention available across chats, ask the assistant to remember it. Check the workspace on the approval card before approving the change.
 
 ## Personal Assistant and memory
@@ -67,15 +67,17 @@ The Personal Assistant preset automatically adds three sections to the initial s
 
 Personal Assistant includes the tools from DSH 0.2.2-rc.5 Standard mode, including web search, page retrieval, file access, terminal commands, and subagents. Availability depends on the model, host permissions, and runtime.
 
-The **Personal Context** tab appears after **Trace** (轨迹) and remains available if DSH hides Trace. In a blank conversation, the tab bar appears after the first message. Switching tabs preserves drafts. The editors share the height of the longest entry, and **Save** writes only the selected tab.
+Edit the three files in **Settings → Agent Plus → Personal Context**. Switching tabs preserves drafts. The editors share the height of the longest entry, and **Save** writes only the selected tab.
 
 At first launch, Agent Plus creates missing Markdown files from the old YAML values and keeps the YAML as a backup. Existing Markdown files take precedence. You can edit the files externally and reopen the panel or refocus the window to see changes.
 
 At the first message, the plugin reads the latest files from disk and saves a snapshot under the session ID in DSH storage. It appends nonempty sections in Soul, User, Memory order. Existing chats keep their snapshots. After an upgrade, other presets drop any personal context injected by older versions on their next model request.
 
+The read-only **Personal Context** tab appears above the conversation after the first message, even when DSH hides Trace. When the chat is idle, select **Apply latest context** (应用最新上下文) and confirm to replace just this chat’s snapshot with all three saved values. This sends no message. The next request uses the updated context and may rebuild the prompt cache.
+
 ### Memory library
 
-The sidebar’s **Memory → Always loaded** (记忆 → 常驻) view and the **Memory** editor in **Personal Context** edit the same always-loaded entries.
+The sidebar’s **Memory → Always loaded** (记忆 → 常驻) view and the **Memory** editor in **Settings → Agent Plus → Personal Context** edit the same always-loaded entries.
 
 Open **Memory** (记忆) in the sidebar. Select **Personal Context** (个人上下文) or an agent, then a global or workspace scope. Search, add, edit, merge, or delete entries. Switch global entries between always-loaded and on-demand modes. Workspace entries remain on demand. Open a source session where available. Select multiple proposals to approve or reject them individually in sequence. Conflicts remain pending.
 
@@ -157,6 +159,14 @@ Codex, Claude Code and Antigravity default to `full` native access for new, dupl
 
 The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
 
+### Send to Lark from ordinary chats
+
+In a regular DSH workspace chat, ask your current model to “List the writable Lark chats, distinguishing private and group chats. Do not send anything yet.” You can then ask it to “Send the summary to the authorized Lark group once.”
+
+`agent_im_targets` lists writable Lark bindings in the current DSH profile with their `chatTypes`. `agent_im_send` rechecks authorization at send time. Only a single direct chat can be selected implicitly. Group messages require an explicit destination. Ask the user to clarify ambiguous recipients and check the chat before retrying an unknown receipt.
+
+Selecting a managed agent keeps its own target allowlist in effect. Sending a message in this turn does not subscribe the chat to future board events.
+
 ### Agent IM delivery
 
 Enable DSH's native IM service and connect a bot. In **智能体 → 工具设置 → IM 投递**, select authorized chats or enter one `bot ID|chat ID` per line and save. Each agent can authorize up to 20 destinations. Removing a destination, disabling the agent, or disabling the IM sending tool stops further sending. Duplicated agents require fresh authorization.
@@ -178,6 +188,8 @@ The **Reasoning effort** (推理等级) menu appears for models that support it.
 Agent Plus launches a local [Codex App Server](https://developers.openai.com/codex/app-server/) over stdio. Each managed conversation gets its own Codex thread with history stored locally by Codex. The plugin sends new text and applicable role, user and memory instructions. Codex may also load workspace instructions. Earlier DSH messages and open Codex Desktop threads are not imported.
 
 Starting with 0.24.0, new Codex threads can discover current session tools and request actions through the experimental dynamic tools API (tested with Codex CLI 0.177.3). DSH validates arguments, checks permissions and handles approvals. The preset, installed services and **工具设置** determine availability. Bridged calls are subject to the session access mode and DSH approvals. Restricted Codex uses a read-only sandbox with network access disabled, disables native shell and other tool features, and verifies the effective sandbox and feature settings, and checks that inherited MCP servers are disabled before sending a turn. Full access uses `danger-full-access` and approval policy `never`, with native tools and local CLI configuration. Both modes retain the DSH dynamic tool bridge.
+
+Set `cliGenerationTimeoutSeconds` in the Agent Plus plugin configuration (default 1800, range 1–65536 seconds). Antigravity limits each print turn and allows ten additional seconds for the result. Claude Code and Codex limit idle waits between responses. Kanban retains its independent overall run deadline.
 
 Agent Plus counts CLI tool requests per turn for Codex, Claude Code and Antigravity. In the plugin configuration, `cliMaxToolCalls` limits execution requests and `cliMaxToolQueries` separately limits catalog and schema queries. Each defaults to 1,024 and accepts integers from 1 to 65,536. Rejected requests count toward their respective limits. A new turn resets both counters.
 
@@ -257,29 +269,34 @@ Agent Plus provides the `agentPlusAgents` Cordis service for other plugins. `lis
 
 ## Kanban
 
+Enabling Kanban makes the bundled skill available to the model and adds `/kanban`. For example, “`/kanban` Create an acceptance board. Have Claude review the logic, Codex run tests and Antigravity check interactions in parallel. Once all three finish, have Claude summarize their findings for human approval.” Disabling Kanban removes the skill.
+
 Turn on **Kanban (看板)** under **Settings → Agent Plus → Collaboration and messaging**. Open the board from the sidebar to create tasks, assign agents and link dependencies. Move a task to Ready manually once its parents are complete. You can add comments, block or unblock work, record a completion summary, archive tasks and review their history. Delete a task from its detail panel to remove its card, comments, history and dependency links. Stop any active task or linked review and complete pending execution verification before deleting.
 
 **Automatic dispatch (自动派发)** is off by default. Assigned tasks move to Ready automatically once their dependencies are met, including existing tasks. Move unassigned tasks manually. The dispatcher checks dependencies every 30 seconds and runs one task per assignee at a time by default. Its agent can complete the task, block it or submit a summary for approval with `kanban_request_review`. Feedback on a returned task goes into the next attempt. Turning off automatic dispatch lets delivered attempts finish.
 
 When creating or editing a task, choose an execution workspace separately from its assignee. The same managed agent can work on tasks in different workspaces. Choose the execution session mode:
 
-- **New session (新建会话).** Each attempt opens a separate session using the Personal Assistant preset for managed agents. **默认 Agent** uses the host’s default preset and model.
+- **Reuse the last session (复用上次执行会话, default).** The first attempt opens a session. Retries, unblocked tasks and revisions after review continue in the same task’s last session once it is idle. A changed assignee or workspace, a deleted or archived session, or an independent Git worktree requires a new session.
+- **New session every time (每次新建会话).** Each attempt opens a separate session using the Personal Assistant preset for managed agents. **默认 Agent** uses the host’s default preset and model.
 - **Existing session (使用已有会话).** Select a conversation in the execution workspace that matches the assignee. The task uses its existing history, directory, preset and model. Dispatch waits until the conversation is idle and runs tasks in that conversation one at a time. A separate Git worktree requires a new session.
 - **Reuse another task’s session (复用其他任务的会话).** Select a source task on the same board with the same assignee and workspace, even before dispatch. It becomes a dependency. Once its execution completes and settles, the next task uses that session. Chain tasks in order; an unavailable source session blocks the continuation.
 
-Unassigned tasks stay manual. Older tasks retain their execution workspace and default to new sessions.
+Unassigned tasks stay manual. Older tasks keep their workspace and explicit bindings. Tasks without a binding default to reusing their last session.
 
 By default two consecutive failures or a one-hour timeout block the task. Open task details to stop a run or inspect its session. Stopping archives a newly created task session. For an existing conversation, stopping retracts the task’s queued message or cancels its active turn while retaining the conversation. File changes and other side effects can still occur until the stop is confirmed. Before clearing a verification flag, confirm the old run has stopped, the message cannot run again and any submitted result is usable. Downstream tasks wait for settlement and verification. Tune the interval, concurrency, timeouts, failure limit and prompt length in `cordis.patch.yml`.
 
-Enabled managed agents can use `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_link`, `kanban_complete` and `kanban_block` in primary and task conversations. Agents can complete or block only their own tasks. Subagents have no Kanban tools.
+Ordinary DSH chats can call `kanban_create_board` and pass the returned `board.id` as `boardId` to task tools. Use `kanban_list` for boards, revisions, workspaces and agents. Use `kanban_rename_board` to rename and `kanban_archive_board` with a boolean `archived` to archive or restore. Tools cannot enable global auto-dispatch.
 
-Ordinary DSH chats can list, inspect, create, comment on and link tasks when Kanban is enabled. Ordinary chats can submit results, block a task or request review while executing an assigned Kanban run. For example, “Create a Kanban task to summarize this week's commits and assign it to the default agent in this workspace.”
+Ordinary chats and enabled managed agents can create tasks (`kanban_create`), inspect them (`kanban_show`), edit or reassign them (`kanban_update`), comment (`kanban_comment`), manage dependencies (`kanban_link`, `kanban_unlink`) and read attachments or artifacts in chunks (`kanban_download`). Ordinary chats can also list reusable conversations (`kanban_execution_sessions`), change non-review states (`kanban_transition`) and retry cleanup (`kanban_retry_cleanup`). Supply the latest `revision` where required, using the child revision for unlinking. Use `kanban_stop` for active runs and `kanban_retry` for blocked tasks or active runs. For active runs pass the current `runId`. Dispatch waits for confirmed settlement. Execution agents can stop or retry only their own current run. Native subagents do not receive Kanban tools.
 
-For `kanban_create`, omit `assignee` for manual work, pass an enabled managed agent ID from `kanban_list`, or use `default` for the current session's workspace. Specify `workspaceId` from `kanban_list` when needed; otherwise the task uses the originating conversation’s workspace. The default agent requires a verified workspace binding. Pass `executionSessionId` to select an existing session, or use `current` for the originating session. Pass `executionSourceTaskId` with the preceding task’s ID to share a conversation before it exists. For example, “Create analysis, implementation and verification tasks. Create a new conversation for the first task, then reuse the preceding task’s conversation for each following task.” Eligible assigned tasks can start automatically when dispatch is enabled.
+**Humans confirm deletions and approve reviews.** In ordinary chat, `kanban_delete_board` and `kanban_delete` only display a request on the target board. Open board management or task details and confirm there. Requests expire after 15 minutes, a target revision change or plugin restart. Set `requireHumanReview: true` on creation or via `kanban_update` to prevent direct agent completion via `kanban_complete`. The executing agent should submit a candidate via `kanban_request_review` or report a blocker via `kanban_block`. Ordinary chats can also submit a candidate with the latest revision for an idle task whose dependencies are satisfied. A `reviewer` provides a separate opinion and cannot approve the original task.
+
+For `kanban_create`, omit `assignee` for manual work, pass an enabled managed agent ID from `kanban_list`, or use `default` for the current session's workspace. Specify `workspaceId` from `kanban_list` when needed; otherwise the task uses the originating conversation’s workspace. The default agent requires a verified workspace binding. Set `freshSession: true` in `kanban_create` or `kanban_update` for a new session on every attempt. Set it to `false` to restore automatic reuse. Pass `executionSessionId` to select an existing session, or use `current` for the originating session. Pass `executionSourceTaskId` with the preceding task’s ID to share a conversation before it exists. For example, “Create analysis, implementation and verification tasks. Create a new conversation for the first task, then reuse the preceding task’s conversation for each following task.” Eligible assigned tasks can start automatically when dispatch is enabled.
 
 Kanban defaults to off in new profiles. Disable the standalone `dsh-plugin-kanban` before upgrading to avoid duplicate tools and concurrent writes. The built-in board reuses the profile's `dsh_plugin_kanban` storage domain and honors the standalone switch until you save a Kanban preference in Agent Plus. Turning off Kanban keeps the data.
 
-`kanban_show` returns up to 30 comments. Pass `nextBefore` as `before` to read older pages. Dispatch prioritizes the latest return feedback and checks the model window again before sending. It estimates input conservatively using UTF-8 bytes, accounting for system instructions, tools, conversation history and reply space. When the model has no declared window, only `kanbanPromptMaxChars` applies and the run records the window as unchecked.
+The default prompt limit is 64,000 characters per dispatch. `kanban_show` returns up to 30 comments. Pass `nextBefore` as `before` to read older pages. Dispatch prioritizes the latest return feedback and checks the model window again before sending. It estimates input conservatively using UTF-8 bytes, accounting for system instructions, tools, conversation history and reply space. When the model has no declared window, only `kanbanPromptMaxChars` applies and the run records the window as unchecked.
 
 ### Board options
 
@@ -292,7 +309,8 @@ Create and switch boards in the board header. Existing tasks belong to the defau
 - **Git worktrees.** Select a worktree when creating a task. DSH starts each attempt on a separate branch from the assignee's repository HEAD. Uncommitted changes stay behind. Normal completion keeps the branch and directory. Task details show both. Archiving the execution session, including during a stop, follows DSH's retention policy. The option requires the DSH worktree service. Setup failure blocks the task.
 - **Files.** Upload up to four attachments of 2 MiB each when creating a task. The dispatch prompt includes their paths. The `artifacts` argument to `kanban_complete` accepts up to 12 relative file paths inside the workspace or run worktree, up to 32 MiB total. Copies live in the profile's `personal-context/kanban-files` directory and can be downloaded from task details. Symlinks and paths outside the workspace are rejected.
 - **Agent review.** Choose a reviewer to create an independent task for each submission. Its summary becomes a comment on the matching submission. Late feedback stays on the review task. Users decide whether to approve or return the work.
-- **IM notifications.** With IM delivery enabled and a bot connected, enter your own `bot|chat` destination at creation. Completion, blocking and review requests send the title, state and task ID. Direct chat notifications (`kanbanDirectIm`) are off by default. If enabled, tasks created through tools can inherit a private chat destination only when the host verifies the incoming user message. Models cannot choose recipients. Ambiguous sends are never retried automatically.
+- **IM notifications.** Choose an authorized DSH chat under **Manage board → Default notification target** (管理看板 → 默认通知目标) and save. Only new tasks inherit the setting. In **消息通知**, select a different chat or choose **不通知**. Completion, blocking and review requests send the task title, status and ID. Delivery rechecks permissions and avoids retrying an uncertain receipt.
+- **Agent notification settings.** Pass an `id` from `kanban_list`’s `notificationTargets` as `notifyTarget` in `kanban_create`. Managed agents can select only their own authorized targets. Pass `null` to opt out or omit the field to inherit the board default. Without a board default, verified private chat requests can still notify the originating chat when **看板私聊通知** is enabled.
 
 ## Scheduled tasks
 
@@ -312,7 +330,7 @@ Send `/learn` and describe the workflow. The assistant shows the full draft or d
 
 When enabled, the plugin reviews a successfully completed Personal Assistant turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
 
-Open **Generate skill** (生成skill) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
+Open **Skill approvals** (技能审批) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
 
 | Destination | Default path |
 | --- | --- |
@@ -340,11 +358,15 @@ Skill review uses the session's model. It has its own quota and statistics, meas
 
 ### On-demand tool loading
 
-With many MCP servers, sending every tool definition on each request can consume a large part of the context window. Enable **On-demand tool loading** (工具按需加载) to give new Personal Assistant sessions a short catalog of matching tools. By default, this includes the names and one-line summaries of tools matching `mcp__*`.
+Set the profile default in **Settings → Agent Plus**. Choose **Session tools** (会话工具) in an ordinary chat or **Personal Context** (个人上下文) in Personal Assistant and managed agent conversations.
 
-The model calls `tool_search` by name or purpose. Matching tools become available on the next step and stay available for the session. The conversation records the discovery. Calls to tools that have yet to be loaded are rejected.
+- **Follow global** (跟随全局) applies the current profile setting. This is the default for new sessions and sessions with an automatic snapshot from earlier versions.
+- **On** (开启) shows a short catalog of matching tools, by default `mcp__*`. The model searches by name or capability with `tool_search`. Matches become callable on the next step.
+- **Off** (关闭) declares all tools available to the session.
 
-This option requires DSH 0.2.3-alpha.4 or later within the supported versions. Earlier hosts declare all tools and disable the switch. Each Personal Assistant session locks its setting on first use, including across restarts and restores. Sessions that predate this feature keep the full tool list.
+Changes apply on the next turn. Explicit choices survive restarts until you select **Follow global**. Tool permissions stay unchanged. This feature requires DSH 0.2.3-alpha.4 or later. Sessions using programmatic tool calling or a custom tool registry keep their existing behavior.
+
+Open **Settings → Agent Plus → Skills and tools → Manage tool loading** (管理工具加载方式). Search by plugin, tool name or description. Select a group or all matching rows to apply a change in bulk, or use a tool's dropdown. Changing the search clears the selection. Each tool can be always loaded, loaded on demand, or reset to the YAML default. Changes are saved by exact tool name for this profile and apply to sessions with on-demand loading enabled from their next turn. Only configurable tools appear in the list. These tools stay resident whenever the session has access, even with wildcard patterns or earlier overrides — `ask_user_question`, `todo_write`, `exit_plan_mode`, `read`, `glob`, `grep`, `bash`, `edit`, `write`. The list uses the host registry, groups MCP tools by server and falls back to known names or Other when plugin metadata is missing.
 
 These are the defaults in `cordis.patch.yml`.
 
@@ -387,4 +409,4 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 
 Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
 
-Switches are stored in `personal-context/agent-plus.json` under the current profile. On-demand tool loading uses its existing store and stays in sync with the Personal Context panel. Saved choices override YAML defaults. Configure request limits and tool patterns in `cordis.patch.yml`.
+Switches are stored in `personal-context/agent-plus.json` under the current profile. On-demand tool loading stores the profile default and session overrides separately. Saved choices override YAML defaults. Configure request limits and tool patterns in `cordis.patch.yml`.
