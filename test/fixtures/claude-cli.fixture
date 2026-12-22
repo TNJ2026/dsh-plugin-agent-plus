@@ -33,6 +33,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (full || text === 'extra-native-tool') tools.push('Bash', 'Read', 'Edit')
     if (text !== 'missing-init') send({ type: 'system', subtype: 'init', session_id, tools: text === 'missing-bridge' ? ['Bash'] : tools })
     if (text === 'wait') return
+    if (['native-slow', 'native-stuck', 'native-result-stuck'].includes(text)) {
+      send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'native-bash', name: 'Bash', input: {} }] } })
+      if (text !== 'native-stuck') setTimeout(() => {
+        send({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'native-bash', content: 'done' }] } })
+        if (text === 'native-slow') finish()
+      }, 400)
+      return
+    }
     if (text.startsWith('API Error:')) {
       send({ type: 'result', subtype: 'success', is_error: true, result: text + ' secret-sentinel' })
       return

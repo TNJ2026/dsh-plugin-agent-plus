@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { antigravityProvider, openAntigravity } from '../lib/antigravity.js'
 
-async function setup(t) {
+async function setup(t, limits) {
   const cwd = mkdtempSync(join(tmpdir(), 'test-agy-'))
   const binary = join(cwd, 'agy.cjs')
   copyFileSync(new URL('./fixtures/agy-cli.fixture', import.meta.url), binary)
@@ -39,7 +39,7 @@ async function setup(t) {
       assert.deepEqual(ids, [antigravityProvider])
       adapter = value
     } } }),
-  }, { effective: () => item, childOwner: () => childOwner, validReady: () => true, toolDenied: () => !!item.deny })
+  }, { effective: () => item, childOwner: () => childOwner, validReady: () => true, toolDenied: () => !!item.deny }, limits)
   t.after(() => bridge.close())
   bridge.registerRoute({ connection: { fetch: { register: value => { route = value } } } })
   assert.equal(route.path, '/api/dsh-personal-context/antigravity')
@@ -232,4 +232,21 @@ test('a child cannot borrow a parent thread or fall back to the ordinary model p
   setChildOwner(undefined)
   await assert.rejects(run('revoked'), /已启用/)
   assert.doesNotMatch(JSON.stringify(frames()), /unbound|revoked/)
+})
+
+test('Antigravity applies the configured generation deadline and allows ten seconds for its result', async t => {
+  for (const seconds of [1800, 123]) {
+    const { run, frames } = await setup(t, seconds === 1800 ? undefined : { cliGenerationTimeoutSeconds: seconds })
+    const set = globalThis.setTimeout
+    const timers = []
+    const mock = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+      timers.push(ms)
+      return set(fn, ms, ...args)
+    })
+    await assert.rejects(run('timeout'), { message: 'Antigravity 生成超时（' + seconds + ' 秒）。' })
+    mock.mock.restore()
+    const { args } = frames()[0]
+    assert.equal(args[args.indexOf('--print-timeout') + 1], seconds + 's')
+    assert.ok(timers.includes((seconds + 10) * 1000))
+  }
 })

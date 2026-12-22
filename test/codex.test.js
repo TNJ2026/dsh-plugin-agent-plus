@@ -48,12 +48,16 @@ function setup(t) {
       return response.json()
     }
     async function run(id, text, extra = {}) {
-      const signal = extra.signal ?? AbortSignal.timeout(5000)
+      const { onEvent, ...options } = extra
+      const signal = options.signal ?? AbortSignal.timeout(5000)
       const message = { role: 'user', id: crypto.randomUUID(), content: [{ type: 'text', text }] }
       bridge.capture(signal, { id, header: { cwd } }, item, [message], 'ROLE_MARKER')
       const call = await adapter.prepareCall(codexProvider, 'codex-test')
       return Array.fromAsync(call.stream({ model: 'codex-test', reasoningEffort: 'high', signal, sessionId: id,
-        messages: [{ role: 'user', id: 'past', content: [{ type: 'text', text: 'PRIVATE_HISTORY' }] }, message], ...extra }))
+        messages: [{ role: 'user', id: 'past', content: [{ type: 'text', text: 'PRIVATE_HISTORY' }] }, message], ...options }), event => {
+        onEvent?.(event)
+        return event
+      })
     }
     async function tools(signal = AbortSignal.timeout(5000), text = 'TOOLS') {
       const session = { id: 'primary', header: { cwd } }
@@ -67,7 +71,7 @@ function setup(t) {
       }
       return { step, end: () => bridge.endTurn(session) }
     }
-    return { run, connect, tools, invalidateNativeAccess: bridge.invalidateNativeAccess,
+    return { run, connect, tools, invalidateNativeAccess: bridge.invalidateNativeAccess, revoke: bridge.revoke,
       close: async () => { release(); await bridge.close() } }
   }
   return { boot, records, item, binary, frames, workingDirectories }
@@ -127,7 +131,10 @@ test('Codex interrupts a pending turn and prevents concurrent writes to one conv
   t.after(() => bridge.close())
   await bridge.connect()
   const controller = new AbortController()
-  const waiting = bridge.run('primary', 'WAIT', { signal: controller.signal })
+  const started = Promise.withResolvers()
+  const waiting = bridge.run('primary', 'WAIT', { signal: controller.signal, onEvent: event => {
+    if (event.type === 'text-delta') started.resolve()
+  } })
   const until = async predicate => {
     for (let n = 0; n < 150; n++) {
       if (frames().some(predicate)) return
@@ -136,6 +143,7 @@ test('Codex interrupts a pending turn and prevents concurrent writes to one conv
     assert.fail('missing protocol message')
   }
   await until(e => e.method === 'turn/start')
+  await Promise.race([started.promise, waiting])
   await assert.rejects(bridge.run('primary', 'duplicate'), /仍在运行/)
   controller.abort()
   await assert.rejects(waiting, { name: 'AbortError' })
@@ -362,4 +370,48 @@ test('switching Codex agents in one visible chat keeps thread ownership across r
   assert.equal(turns[0], turns[2])
   assert.equal(records.threads.size, 2)
   assert.equal(records.threads.has('primary'), false)
+})
+
+test('Codex idle timeout refreshes on turn events and pauses over native DSH steps', async t => {
+  const { boot, item } = setup(t)
+  item.deny = ['write']
+  const set = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => set(fn, ms === 1800000 ? 300 : ms, ...args))
+  const bridge = await boot()
+  t.after(() => bridge.close())
+  await bridge.connect()
+  assert.equal((await bridge.run('primary', 'HEARTBEAT')).at(-1).reason.kind, 'stop')
+  await assert.rejects(bridge.run('primary', 'WAIT'), /响应超时（1800 秒）/)
+  const { step } = await bridge.tools()
+  let events = await step()
+  assert.equal(events.at(-1).reason.kind, 'tool-calls')
+  await delay(450)
+  for (let i = 0; i < 2; i++) {
+    const block = events.at(-2).block
+    assert.equal(block.name, 'read')
+    events = await step({ role: 'tool', toolCallId: block.id, content: [{ type: 'text', text: 'approved' }] })
+  }
+  assert.equal(events.at(-1).reason.kind, 'stop')
+})
+
+test('Codex owner revocation interrupts a silent native turn promptly', async t => {
+  const { boot, frames, item } = setup(t)
+  const bridge = await boot()
+  t.after(() => bridge.close())
+  await bridge.connect()
+  const started = Promise.withResolvers()
+  const waiting = bridge.run('primary', 'WAIT', { signal: AbortSignal.timeout(5000), onEvent: event => {
+    if (event.type === 'text-delta') started.resolve()
+  } })
+  const rejection = assert.rejects(waiting, /智能体或工作区已变化/)
+  for (let n = 0; n < 100 && !frames().some(e => e.method === 'turn/start'); n++) await delay(20)
+  assert.ok(frames().some(e => e.method === 'turn/start'))
+  await Promise.race([started.promise, waiting])
+  const start = Date.now()
+  item.enabled = false
+  bridge.revoke(item.id)
+  await rejection
+  assert.ok(Date.now() - start < 2000)
+  for (let n = 0; n < 50 && !frames().some(e => e.method === 'turn/interrupt'); n++) await delay(20)
+  assert.ok(frames().some(e => e.method === 'turn/interrupt'))
 })

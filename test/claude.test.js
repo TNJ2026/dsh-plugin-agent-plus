@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { claudeProvider, discoverClaude, openClaude } from '../lib/claude.js'
 
 async function setup(t) {
@@ -148,4 +149,35 @@ test('Claude reports provider restrictions without exposing raw API errors', asy
     })
   }
   assert.equal(records.threads.size, 0)
+})
+
+test('Claude enforces the generation idle timeout and identifies native tool waits', async t => {
+  const { run, item } = await setup(t)
+  item.nativeAccess = 'full'
+  const set = globalThis.setTimeout
+  const timeouts = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 1800000) timeouts.push(ms)
+    return set(fn, ms === 1800000 ? 750 : ms, ...args)
+  })
+  assert.equal((await run('native-slow')).at(-1).reason.kind, 'stop')
+  await assert.rejects(run('native-stuck'), /原生工具响应超时（1800 秒）/)
+  await assert.rejects(run('native-result-stuck'), /Claude Code 响应超时（1800 秒）/)
+  assert.deepEqual(timeouts.slice(-2), [1800000, 1800000])
+  item.nativeAccess = 'restricted'
+  await assert.rejects(run('native-stuck'), /Claude Code 响应超时（1800 秒）/)
+})
+
+test('Claude owner revocation interrupts a silent native turn promptly', async t => {
+  const { run, frames, item, bridge } = await setup(t)
+  item.nativeAccess = 'full'
+  const waiting = run('wait')
+  const rejection = assert.rejects(waiting, /智能体或工作区已变化/)
+  for (let i = 0; i < 100 && !frames().some(frame => frame.type === 'user'); i++) await delay(20)
+  assert.ok(frames().some(frame => frame.type === 'user'))
+  const start = Date.now()
+  item.archived = true
+  bridge.revoke(item.id)
+  await rejection
+  assert.ok(Date.now() - start < 2000)
 })

@@ -30,6 +30,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     notify('item/agentMessage/delta', { delta: 'CODEX_' })
     reply({ turn: { id: ids.turnId } })
     if (params.input[0].text === 'WAIT') return
+    if (params.input[0].text === 'HEARTBEAT') {
+      let n = 0
+      const heartbeats = setInterval(() => {
+        if (++n < 6) notify('item/agentMessage/delta', { delta: '.' })
+        else { clearInterval(heartbeats); finish() }
+      }, 100)
+      return
+    }
     write({ method: 'item/commandExecution/requestApproval', id: 999, params: ids })
     notify('item/agentMessage/delta', { threadId: 'foreign', delta: 'LEAK' })
     if (['TOOLS', 'LONG_TOOLS'].includes(params.input[0].text)) {
