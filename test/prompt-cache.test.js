@@ -295,8 +295,8 @@ test('diagnostics separate append-only traffic and concurrent prefix changes wit
   assert.doesNotMatch(JSON.stringify(report), /private memory|secret|edited|[a-f0-9]{64}/)
 })
 
-function compactFixture(t, options = {}) {
-  const h = setup(t, { ...config, maxRefreshes: 0, compaction: { expectedFollowups: 50, mode: 'auto', budget: 1 }, ...options })
+function compactFixture(t, options = {}, features) {
+  const h = setup(t, { ...config, maxRefreshes: 0, compaction: { expectedFollowups: 50, mode: 'auto', budget: 1 }, ...options }, features)
   const meter = { totalTokens: 9200, nodes: [100, 9000, 100].map(tokens => ({ tokens })) }
   const summaries = []
   const engine = { config: { maxTokens: 256 }, async compactNow(agent, signal) {
@@ -427,12 +427,12 @@ test('decision rechecks forecast when the timer fires', async t => {
   assert.equal(h.report().recent.at(-2).reason, 'compact-followups')
 })
 
-function earlyFixture(t, policy = {}, options = {}) {
+function earlyFixture(t, policy = {}, options = {}, features) {
   const h = compactFixture(t, {
     routes: [{ ...rate, refresh: false }],
     compaction: { early: true, mode: 'auto', budget: 1, earlyMinTokens: 9000, earlyIdleMs: 500, ...policy },
     ...options,
-  })
+  }, features)
   h.agent.session.requestContext = () => ({ provider: 'p', model: 'm', contextWindow: 1000000 })
   h.prime = async (n=9) => { for (let i=0;i<n;i++) await h.run() }
   return h
@@ -492,7 +492,7 @@ test('early compaction takes precedence over a pending renewal and rechecks cost
 })
 
 test('early cap limits only the plugin summary with DSH default headroom', async t => {
-  const h = earlyFixture(t, { earlyMaxTokens: 512, dailyBudget: 0.05 })
+  const h = earlyFixture(t, { earlyMaxTokens: 512 })
   h.engine.config.maxTokens = 65536
   const opts = { ...request(), purpose: 'compaction', maxTokens: 65536, signal: new AbortController().signal }
   await h.run(opts)
@@ -513,35 +513,12 @@ test('early cap limits only the plugin summary with DSH default headroom', async
   assert.equal(h.engine.config.maxTokens, 65536)
 })
 
-test('daily limit includes settled summary costs and resets on the next Beijing day', async t => {
-  const h = earlyFixture(t, { dailyBudget: 0.022 })
+test('legacy daily cap no longer blocks compression and the per-request limit still applies', async t => {
+  const h = earlyFixture(t, { dailyBudget: 0 })
   await h.prime()
   await h.tick()
-  assert.equal(h.summaries.length,1)
-  await h.prime()
-  await h.tick()
-  assert.equal(h.summaries.length,1)
-  assert.ok(h.report().recent.some(r=>r.reason==='compact-budget'))
-  await h.tick(86400000)
-  await h.prime()
-  await h.tick()
-  assert.equal(h.summaries.length,2)
-})
-
-test('concurrent sessions cannot reserve the same remaining daily budget', async t => {
-  const h = earlyFixture(t, { dailyBudget: 0.03 })
-  const other = h.add('other')
-  other.ctx = h.agent.ctx
-  other.session.requestContext = h.agent.session.requestContext
-  const pending = Promise.withResolvers()
-  h.engine.compactNow = async () => { h.summaries.push('started'); await pending.promise; return {} }
-  await h.prime()
-  for (let i=0;i<9;i++) await h.run(request('other'))
-  await h.tick()
-  assert.equal(h.summaries.length,1)
-  assert.equal(h.report().recent.filter(r=>r.reason==='compact-budget').at(-1).sessionId,'other')
-  pending.resolve()
-  await setImmediate()
+  assert.equal(h.summaries.length, 1)
+  assert.equal(Object.hasOwn(h.report(), 'compressionBudget'), false)
 })
 
 for (const [scenario, settings, expected] of [
@@ -550,7 +527,7 @@ for (const [scenario, settings, expected] of [
   ['interrupted', { earlyToolReads: true }, 0],
   ['no tool reuse', { earlyToolReads: true }, 0],
   ['fixed override', { earlyToolReads: true, expectedFollowups: 5 }, 0],
-  ['daily budget', { earlyToolReads: true, dailyBudget: 0.01 }, 0],
+  ['single summary budget', { earlyToolReads: true, budget: 0.01 }, 0],
 ]) test('early request after the idle forecast falls from six to five: '+scenario, async t => {
   const h = earlyFixture(t, { earlyIdleMs: 60000, ...settings })
   for (let i=0; i<7; i++) {
@@ -638,4 +615,77 @@ test('break-even observation waits for idle, respects cancellation and does not 
   assert.equal(r.sent,false)
   assert.equal(h.summaries.length,0)
   assert.equal(h.calls.length,0)
+})
+
+function cacheSwitches() {
+  const flags = { promptCacheEnabled: true }
+  let notify
+  return {
+    enabled: key => flags[key] ?? false,
+    subscribe(cb) { notify = cb; cb(); return () => {} },
+    set(key, value) { flags[key] = value; notify() },
+  }
+}
+
+test('automatic renewal requires opt-in even on verified routes and revocation cancels timers', async t => {
+  const switches = cacheSwitches()
+  const h = setup(t, config, switches)
+  await h.run()
+  await h.tick()
+  assert.equal(h.report().mode, 'monitor')
+  assert.equal(h.calls.length, 0)
+  switches.set('promptCacheAutoRenew', true)
+  await h.run()
+  switches.set('promptCacheAutoRenew', false)
+  await h.tick()
+  assert.equal(h.calls.length, 0)
+  switches.set('promptCacheAutoRenew', true)
+  await h.run()
+  await h.tick()
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.report().compaction, 'off')
+})
+
+test('monitor supports independent early compression opt-in and revocation returns to observe', async t => {
+  const switches = cacheSwitches()
+  const h = earlyFixture(t, { mode: 'observe' }, { mode: 'monitor' }, switches)
+  assert.equal(h.report().compaction, 'off')
+  switches.set('cacheObserve', true)
+  await h.prime()
+  await h.tick()
+  assert.equal(h.report().compaction, 'observe')
+  assert.equal(h.summaries.length, 0)
+  switches.set('promptCacheAutoCompact', true)
+  assert.equal(h.report().compaction, 'auto')
+  await h.run()
+  switches.set('promptCacheAutoCompact', false)
+  await h.tick()
+  assert.equal(h.report().compaction, 'observe')
+  assert.equal(h.summaries.length, 0)
+  switches.set('promptCacheAutoCompact', true)
+  await h.run()
+  await h.tick()
+  assert.equal(h.summaries.length, 1)
+  assert.equal(h.calls.length, 0)
+})
+
+test('live cache settings stop diagnostics and revalidate the minimum length of pending jobs', async t => {
+  const switches = cacheSwitches()
+  const options = { compressionTokens: 9000 }
+  switches.option = key => options[key]
+  const h = earlyFixture(t, {}, { mode: 'monitor' }, switches)
+  await h.run()
+  assert.equal(h.report().totals.normal.misses, 0)
+  switches.set('cacheDiagnostics', true)
+  switches.set('promptCacheAutoCompact', true)
+  await h.prime()
+  assert.ok(h.report().totals.normal.misses > 0)
+  assert.equal(h.report().recent.at(-1).reason, 'compact-scheduled')
+  options.compressionTokens = 32000
+  switches.set('cacheDiagnostics', false)
+  await h.tick()
+  await h.run()
+  await h.tick()
+  assert.equal(h.summaries.length, 0)
+  assert.ok(h.report().recent.some(r => r.reason === 'compact-short'))
 })

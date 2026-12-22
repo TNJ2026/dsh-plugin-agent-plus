@@ -40,6 +40,7 @@ test('underestimates increase forecasts by at most two, early cutoffs do not tra
     for(let j=0;j<14;j++) c.complete(id(i),route,3,now-day+j)
   }
   assert.equal(c.report(now).mature,14)
+  c.flush()
   const reloaded=calibration(dir)
   assert.equal(reloaded.correction(id(100),route,3,now).bias,2)
   const path=join(dir,'personal-context','prompt-calibration-v1.json')
@@ -47,6 +48,7 @@ test('underestimates increase forecasts by at most two, early cutoffs do not tra
   reloaded.complete(id(15),route,3,now)
   reloaded.discard(id(15),now+100)
   assert.equal(reloaded.report(now+100).pending,0)
+  reloaded.flush()
   writeFileSync(path,'{invalid')
   const broken=calibration(dir)
   broken.complete(id(0),route,2,now)
@@ -60,11 +62,13 @@ test('negative adjustment changes an actual forecast without changing measured a
   const req={provider:'p',model:'m',sessionId:'target'}
   const c=calibration(dir)
   for (let i=0;i<10;i++) c.complete(id(i),sessionKey(JSON.stringify(['p','m'])),8,now-day)
+  c.flush()
   const h=followupHistory(dir)
   for(let j=0;j<9;j++) h.complete(req,now)
   const v=h.predict(req,now)
   assert.deepEqual([v.baseFollowups,v.followups,v.adjustment,v.activityTurns],[8,6,-2,8])
   assert.equal(h.predict(req,now+day).followups,0)
+  h.flush()
   assert.equal(followupHistory(dir,false).predict(req,now).followups,8)
 })
 

@@ -22,6 +22,7 @@ test('calendar windows survive reload, isolate currencies and exclude private fi
   t.mock.timers.tick(1000)
   book.charge({ ...request, model: 'pro' }, 'cache_warm', 'late', u)
   book.charge(request, 'normal', 'failed', undefined)
+  book.flush()
   assert.doesNotMatch(readFileSync(file, 'utf8'), /private-id|secret|sessionId|snapshot/)
   assert.equal(ledger(dir, 'USD').report().periods[30].models.length, 0)
   const restored = ledger(dir, 'CNY')
@@ -37,6 +38,7 @@ test('calendar windows survive reload, isolate currencies and exclude private fi
   assert.equal(restored.report().periods[7].totals.normal.requests, 1)
   t.mock.timers.tick(24 * 86400000)
   assert.equal(restored.report().periods[30].models.length, 0)
+  restored.flush()
   assert.equal(readFileSync(file, 'utf8'), '[]')
 })
 test('unreadable history is preserved and live usage remains visible', t => {
@@ -53,6 +55,7 @@ test('baseline uses ordinary input price and original output and fee, excluding 
   const { dir, file } = profile(t)
   const book = ledger(dir)
   book.charge(request, 'normal', 'monitor', u)
+  book.flush()
   const [old] = JSON.parse(readFileSync(file))
   for (const key of ['baseline','comparedCost','compared']) delete old[key]
   writeFileSync(file, JSON.stringify([old]))
@@ -61,6 +64,7 @@ test('baseline uses ordinary input price and original output and fee, excluding 
     { ...u, cacheWriteTokens: 10 }, { changes: ['tools'] })
   fresh.charge({ ...request, rate: undefined }, 'normal', 'monitor', u)
   fresh.charge(request, 'cache_warm', 'late', u)
+  fresh.flush()
   const { normal, cache_warm } = ledger(dir).report().periods[30].totals
   assert.equal(normal.requests, 3)
   assert.equal(normal.compared, 1)
@@ -78,6 +82,7 @@ test('session totals span models, account for warm costs and isolate anonymous h
   book.charge(request, 'cache_warm', 'late', u)
   book.charge({ ...request, sessionId: 'second-private', rate: undefined }, 'normal', 'monitor', u)
   book.charge({ ...request, sessionId: undefined }, 'normal', 'monitor', u)
+  book.flush()
   const { sessions, totals } = ledger(dir).report().periods[30]
   assert.equal(sessions.length, 3)
   assert.equal(sessions[0].requests, 3)
@@ -87,19 +92,8 @@ test('session totals span models, account for warm costs and isolate anonymous h
   assert.equal(sessions[1].key, 'legacy')
   assert.equal(sessions[2].saved, null)
   assert.equal(totals.normal.requests, 4)
+  book.flush()
   assert.doesNotMatch(readFileSync(file, 'utf8'), /private|secret|sessionId/)
-})
-
-test('daily compaction cost survives restart and blocks unpriced or unreadable days', t => {
-  const {dir,file}=profile(t)
-  const book=ledger(dir,'CNY')
-  const paid=book.charge(request,'compaction','compact-done',u)
-  assert.ok(paid>0)
-  assert.equal(ledger(dir,'CNY').dailyCompactionCost(),paid)
-  book.charge(request,'compaction','compact-cancelled',undefined)
-  assert.equal(ledger(dir,'CNY').dailyCompactionCost(),Infinity)
-  writeFileSync(file,'bad')
-  assert.equal(ledger(dir,'CNY').dailyCompactionCost(),Infinity)
 })
 
 test('compression tracks real followups across midnight and restart without leaking session data', t => {
@@ -109,6 +103,7 @@ test('compression tracks real followups across midnight and restart without leak
   const paid = book.charge(request,'compaction','compact-done',u,
     { inputTokens:32000, removed:30000, followups:8, early:true, snapshot:'secret' })
   book.record(request,'compact-cancelled',{cause:'input'})
+  book.flush()
   t.mock.timers.tick(2000)
   const restored = ledger(dir,'CNY')
   const call = {...request,started:Date.now()}
@@ -116,6 +111,7 @@ test('compression tracks real followups across midnight and restart without leak
   restored.tracking.follow(call,u,'tool-calls')
   restored.tracking.follow(call,u,'stop')
   restored.tracking.follow(call,{...u,inputTokens:5000},'stop')
+  restored.flush()
   const { rows,periods } = ledger(dir,'CNY').report().compression
   assert.equal(rows.length,2)
   assert.equal(rows[0].cause,'input')
@@ -182,19 +178,22 @@ test('observe decisions overlap independently across restart, charge one rebuild
   book.tracking.follow(call,u,'tool-calls')
   book.tracking.follow(call,u,'stop')
   book.record(request,'compact-observe',detail)
+  book.flush()
   const restored = ledger(dir,'CNY')
   restored.tracking.follow(call,{...u,cacheReadTokens:400},'stop')
+  restored.flush()
   const { rows, periods } = ledger(dir,'CNY').report().compression
   assert.deepEqual(rows.map(r=>[r.actual,r.simulation.requests,r.simulation.reads]),[[1,1,400],[2,3,580]])
   assert.equal(rows[1].simulation.rebuild,640*(2-0.04)/1e6)
   assert.ok(Math.abs(rows[1].simulation.net - (190*0.04/1e6-640*1.96/1e6-0.002))<1e-12)
   assert.equal(periods[7].net,null)
-  assert.equal(restored.dailyCompactionCost(),0)
+  assert.equal(restored.report().totals.compaction.requests,0)
   assert.ok(rows.every(r=>r.net===null && !r.sent))
   t.mock.timers.tick(86400000-2000)
   restored.tracking.follow({...call,started:Date.now()},u,'stop')
   assert.deepEqual(restored.report().compression.rows.map(r=>[r.actual,r.simulation.status]),[[2,'pending'],[2,'complete']])
   restored.tracking.close(request.sessionId)
+  restored.flush()
   assert.deepEqual(ledger(dir,'CNY').report().compression.rows.map(r=>r.simulation.status),['closed','complete'])
 })
 
@@ -216,4 +215,27 @@ test('simulation handles unknown usage, missing estimates, model changes and old
   assert.equal(r.simulation.status,'closed')
   assert.equal(r.simulation.incomplete,true)
   assert.equal(r.simulation.net,null)
+})
+
+test('history settings apply live without persisting paused requests while retaining compression records', t => {
+  const { dir } = profile(t)
+  const values = { cacheHistory: false, cacheBySession: false }
+  let retention = 7
+  const book = ledger(dir, 'CNY', { enabled: k => values[k], option: () => retention })
+  book.charge(request, 'normal', 'monitor', u)
+  book.charge(request, 'compaction', 'compact-done', u)
+  book.flush()
+  assert.equal(book.report().periods, undefined)
+  const restored = ledger(dir, 'CNY')
+  assert.equal(restored.report().periods[1].totals.normal.requests, 0)
+  assert.equal(restored.report().periods[1].totals.compaction.requests, 0)
+  assert.equal(restored.report().compression.rows.length, 1)
+  values.cacheHistory = true
+  book.charge(request, 'normal', 'monitor', u)
+  assert.deepEqual(Object.keys(book.report().periods), ['1', '7'])
+  assert.equal(book.report().periods[1].sessions, undefined)
+  values.cacheBySession = true
+  retention = 90
+  assert.equal(book.report().periods[90].sessions[0].key, 'legacy')
+  book.flush()
 })
