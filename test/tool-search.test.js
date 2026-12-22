@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DeferringToolRoot, hostSupportsToolSearch, installToolSearch, rankTools, searchTerms, TOOL_SEARCH_NAME, toolSearchDefaults } from '../lib/tool-search.js'
+import { DeferringToolRoot, hostSupportsToolSearch, installToolSearch, openToolSearchSettings, rankTools, searchTerms, toolLoadingCatalog, TOOL_SEARCH_NAME, toolSearchDefaults } from '../lib/tool-search.js'
 
 function tool(name, description = `tool ${name}`, properties = {}) {
   return { name, description, parameters: { type: 'object', properties }, execute: async () => `ran:${name}` }
@@ -55,6 +55,18 @@ test('ranking uses names, descriptions, and parameters and puts an exact name fi
   assert.deepEqual(names(rankTools([tool('x1', 'alpha'), tool('x2', 'alpha')], 'alpha')), ['x1', 'x2'])
 })
 
+test('fixed DSH tools stay resident and outside the settings list despite wildcard and legacy overrides', () => {
+  const fixed = ['ask_user_question', 'todo_write', 'exit_plan_mode', 'read', 'glob', 'grep', 'bash', 'edit', 'write']
+  const tools = [...fixed, 'web_search', 'mcp__db__read'].map(name => tool(name))
+  const rules = new Map(fixed.map(name => [name, { deferred: true, changedAt: 1 }]))
+  const instance = new DeferringToolRoot(agent(), options({ tools: ['*'] }), () => true, () => rules)
+  instance.include(source(tools))
+  assert.deepEqual(names(instance.getAll(instance.agent)), [...fixed, TOOL_SEARCH_NAME])
+  for (const name of fixed) assert.equal(instance.get(name, instance.agent).name, name)
+  assert.deepEqual(names(toolLoadingCatalog(tools, ['*'], rules)).sort(), ['mcp__db__read', 'web_search'])
+  assert.deepEqual(names(toolLoadingCatalog(tools, [], new Map())).sort(), ['mcp__db__read', 'web_search'])
+})
+
 test('the Agent declares undeferred tools plus tool_search, while the unscoped view lists everything', () => {
   const instance = root()
   assert.deepEqual(names(instance.getAll(instance.agent)), ['read_file', TOOL_SEARCH_NAME])
@@ -98,6 +110,21 @@ test('tools the Session already declared stay available after resume', () => {
   assert.deepEqual(names(instance.getAll(instance.agent)), ['read_file', 'mcp__db__query', TOOL_SEARCH_NAME])
 })
 
+test('resuming a chat discards resident declarations from before a rule change or reset', () => {
+  const current = agent(['read_file', 'mcp__db__query', 'mcp__slack__send_message', TOOL_SEARCH_NAME])
+  current.session.snapshotEvents = () => [
+    { seq: 1, type: 'turn/start', time: 100 }, { seq: 2, type: 'request/header', time: 150 },
+  ]
+  const rules = new Map([
+    ['read_file', { deferred: true, changedAt: 120 }],
+    ['mcp__db__query', { deferred: null, changedAt: 200 }],
+    ['mcp__slack__send_message', { deferred: true, changedAt: 90 }],
+  ])
+  const instance = new DeferringToolRoot(current, options(), () => true, () => rules)
+  instance.include(source())
+  assert.deepEqual(names(instance.getAll(current)), ['mcp__slack__send_message', TOOL_SEARCH_NAME])
+})
+
 test('the catalog follows the disclosure and stays unchanged when a tool becomes available', async () => {
   const instance = root(agent(), { summaryMaxLength: 20 })
   const catalog = instance.catalog()
@@ -129,10 +156,10 @@ test('own registrations and inclusions are removable and duplicates fail', () =>
   assert.deepEqual(instance.getAll(), [])
 })
 
-function installation({ preset = 'dsh-personal-chat', header, locked, enabled = true, tools = FIXTURES, setRoot } = {}) {
+function installation({ preset = 'dsh-personal-chat', header, enabled = true, tools = FIXTURES, setRoot } = {}) {
   const listeners = new Map()
   const warnings = []
-  const locks = new Map(locked === undefined ? [] : [['s1', locked]])
+  const overrides = new Map()
   let section
   const ctx = {
     on: (name, listener) => listeners.set(name, listener),
@@ -141,8 +168,7 @@ function installation({ preset = 'dsh-personal-chat', header, locked, enabled = 
   }
   const settings = {
     enabled: () => enabled,
-    session: id => locks.get(id),
-    lockSession: async (id, value) => { locks.set(id, value) },
+    session: id => overrides.get(id),
   }
   installToolSearch(ctx, session => session.preset === preset, settings, options())
   const roots = []
@@ -154,37 +180,70 @@ function installation({ preset = 'dsh-personal-chat', header, locked, enabled = 
     } },
   }
   return {
-    current, roots, warnings, locks,
+    current, roots, warnings, overrides,
+    global(value) { enabled = value },
+    turn(type) { listeners.get('session/event')(current.session, { type }) },
     created: () => listeners.get('agent/created')({ agent: current }),
     catalog: assembled => section.text({ agent: assembled }),
   }
 }
 
-test('a new personal chat Session locks the switch and its Agent gets the deferring root and catalog', async () => {
-  const setup = installation()
+test('a live session follows the profile unless overridden and keeps one policy per turn', async () => {
+  const setup = installation({ enabled: false, header: { tools: FIXTURES } })
   await setup.created()
-  assert.equal(setup.locks.get('s1'), true)
-  assert.equal(setup.roots.length, 1)
+  const [registry] = setup.roots
+  const visible = () => names(registry.getAll(setup.current))
+  assert.deepEqual(visible(), names(FIXTURES))
+  assert.equal(setup.catalog(setup.current), '')
+  setup.turn('turn/start')
+  setup.global(true)
+  assert.deepEqual(visible(), names(FIXTURES))
+  setup.turn('turn/end')
+  setup.turn('turn/start')
+  assert.deepEqual(visible(), ['read_file', TOOL_SEARCH_NAME])
   assert.match(setup.catalog(setup.current), /### Searchable tools/)
-  assert.equal(setup.catalog(undefined), '')
-  assert.equal(setup.catalog({}), '')
-})
-
-test('the switch, the locked decision, and the preset decide whether a root is installed', async () => {
-  const off = installation({ enabled: false })
-  await off.created()
-  assert.equal(off.locks.get('s1'), false)
-  assert.equal(off.roots.length, 0)
-  const started = installation({ header: { tools: [] } })
-  await started.created()
-  assert.equal(started.locks.get('s1'), false)
-  assert.equal(started.roots.length, 0)
-  const resumed = installation({ header: { tools: [] }, locked: true, enabled: false })
-  await resumed.created()
-  assert.equal(resumed.roots.length, 1)
+  assert.equal(registry.get('mcp__db__query', setup.current), undefined)
+  await search(registry, { names: ['mcp__db__query'] })
+  setup.overrides.set('s1', false)
+  assert.ok(visible().includes(TOOL_SEARCH_NAME))
+  setup.turn('turn/end')
+  assert.deepEqual(visible(), names(FIXTURES))
+  assert.equal(registry.get(TOOL_SEARCH_NAME, setup.current), undefined)
+  assert.equal(setup.catalog(setup.current), '')
+  setup.overrides.delete('s1')
+  assert.deepEqual(visible(), ['read_file', 'mcp__db__query', TOOL_SEARCH_NAME])
+  setup.global(false)
+  setup.overrides.set('s1', true)
+  assert.equal(visible().at(-1), TOOL_SEARCH_NAME)
+  assert.equal(setup.roots.length, 1)
   const other = installation({ preset: 'standard' })
   await other.created()
-  assert.equal(other.locks.size, 0)
+  assert.equal(other.roots.length, 0)
+})
+
+test('old automatic locks follow global and explicit settings persist independently across reopen', async () => {
+  const tables = { settings: new Map(), sessions: new Map([['legacy', { enabled: false }]]) }
+  const ctx = { profileContext: { dir: '/demo' }, storageDomain: { open: async spec => ({
+    close() {}, table(name) {
+      const table = tables[name]
+      return { get: id => table.get(id), put: (id, data) => table.set(id, spec.tables[name].valueSchema.parse(data)), delete: id => table.delete(id) }
+    },
+  }) } }
+  const settings = await openToolSearchSettings(ctx, true)
+  assert.equal(settings.session('legacy'), null)
+  await settings.setSession('a', false)
+  await settings.setSession('b', true)
+  await settings.setEnabled(false)
+  await Promise.all([settings.updateRules(['mcp__db'], false), settings.updateRules(['read_file'], true)])
+  await settings.close()
+  const reopened = await openToolSearchSettings(ctx, true)
+  assert.deepEqual([...reopened.rules()].map(([name, rule]) => [name, rule.deferred]), [['mcp__db', false], ['read_file', true]])
+  assert.equal(reopened.enabled(), false)
+  assert.equal(reopened.session('a'), false)
+  assert.equal(reopened.session('b'), true)
+  await reopened.setSession('b', null)
+  assert.equal(reopened.session('b'), null)
+  assert.equal(reopened.session('a'), false)
 })
 
 test('a host without Agent-scope root selection keeps every tool declared with a warning', async () => {

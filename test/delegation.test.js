@@ -78,7 +78,7 @@ test('in-place edits and mismatched delivered content suppress automatic replies
   }
 })
 
-test('unknown task and receipt checks stop across restarts and manual checks never resend', async t => {
+test('unknown checks preserve their fast budget across restarts, reconcile slowly and never resend', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 })
   const sourceId = crypto.randomUUID()
   const targetId = crypto.randomUUID()
@@ -133,6 +133,9 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
   }
   for (let i = 0; i < 10; i++) await tick(32000)
   assert.equal(reads, 13)
+  const exhausted = await api({ action: 'list' })
+  assert.equal(exhausted.items.find(item => item.id === task.id).checksExhausted, true)
+  assert.equal(exhausted.items.find(item => item.id === receipt.id).checksExhausted, true)
   await plugin.close()
   plugin = await start()
   await tick(60000)
@@ -141,6 +144,34 @@ test('unknown task and receipt checks stop across restarts and manual checks nev
     ({ ...inbound, id: rpcId, source: { kind: 'user', rpcId } })) }))
   assert.equal((await api({ action: 'check', id: task.id })).status, 'queued')
   assert.equal((await api({ action: 'check', id: receipt.id })).returnStatus, 'delivered')
+  assert.equal(sends, 0)
+
+  await plugin.close()
+  const crashed = { ...task, id: 'crashed', status: 'sending', native: true, targetSessionId: 'absent', checks: undefined }
+  records.set(crashed.id, crashed)
+  const getSession = services.sessions.get
+  services.sessions.get = id => id === 'absent' ? undefined : getSession(id)
+  services.sessionQuery = { async inspectSession() {
+    throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+  } }
+  plugin = await start()
+  await tick(1)
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 32000]) await tick(delay)
+  const failed = records.get(crashed.id)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.endReason, 'unverified')
+  assert.equal(failed.messageId, undefined)
+  assert.equal(sends, 0)
+
+  await plugin.close()
+  const delayed = { ...task, id: 'delayed', status: 'unknown', checks: 7, nextCheckAt: Date.now() + 900000 }
+  records.set(delayed.id, delayed)
+  events.push(event('agent/inbox/spliced', { ...insert.data, inserted: [{ ...inbound, id: delayed.id, source: { kind: 'user', rpcId: delayed.id } }] }))
+  plugin = await start()
+  await tick(60000)
+  assert.equal(records.get(delayed.id).status, 'unknown')
+  await tick(840000)
+  assert.equal(records.get(delayed.id).status, 'queued', 'an exhausted record still reconciles without a manual check')
   assert.equal(sends, 0)
 })
 
@@ -153,6 +184,9 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const managed = {
     async reserveDelegatedChild(targetId, id, parent) {
       children.set(id, { ...agents.find(agent => agent.id === targetId), sessionId: id, phase: 'ready', delegated: true, child: true, parent: parent.session.id })
+    },
+    async releaseDelegatedChild(targetId, id) {
+      if (children.get(id)?.id === targetId && !sends.some(spec => spec.childId === id)) children.delete(id)
     },
     delegatedOwner: session => children.get(session.id),
     effective: id => children.get(id) ?? managed.bySession(id),
@@ -272,6 +306,21 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   a.deny = []
   assert.equal((await api(aux)).sourceSessionId, 'aux')
   assert.equal(sends.length, 2)
+  const scoped = await api({ ...aux, sessionId: a.sessionId })
+  assert.notEqual(scoped.id, (await api(aux)).id, 'identical keys in different source sessions have distinct identities')
+  assert.equal(scoped.sourceSessionId, a.sessionId)
+  assert.equal((await api({ ...aux, task: 'different' })).code, 'REQUEST_KEY_CONFLICT')
+  savedRequests.set(scoped.id, { ...savedRequests.get(scoped.id), status: 'completed' })
+  assert.equal((await api({ ...aux, sessionId: a.sessionId })).reused, true, 'terminal receipts are explicitly marked as reused')
+  const preUpgradeKey = crypto.randomUUID()
+  const preUpgradeId = 'delegate-' + promptDigest(a.id + '/' + preUpgradeKey)
+  savedRequests.set(preUpgradeId, { ...savedRequests.get(scoped.id), id: preUpgradeId })
+  const original = await api({ ...aux, requestKey: preUpgradeKey, sessionId: a.sessionId })
+  assert.equal(original.id, preUpgradeId, 'previously persisted IDs are still recognized in the original conversation')
+  assert.equal(original.reused, true)
+  const other = await api({ ...aux, requestKey: preUpgradeKey })
+  assert.notEqual(other.id, preUpgradeId)
+  assert.equal(other.status, 'queued')
   const send = (from, to) => api({ action: 'send', sourceId: from.id, targetId: to.id, task: 'test', requestKey: crypto.randomUUID() })
   assert.equal((await send(a, a)).code, 'DELEGATION_SELF')
   const legacyRequestKey = crypto.randomUUID()
@@ -383,9 +432,14 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const rejectedTask = { ...task, requestKey: crypto.randomUUID(), sourceId: cross.sourceId }
   const rejected = await api(rejectedTask)
   assert.equal(rejected.status, 'failed')
-  assert.equal((await api(rejectedTask)).id, rejected.id)
+  assert.equal(children.has(rejected.targetSessionId), false, 'failed startup releases its reservation')
   assert.equal(failures, 1)
   services.subagents.startActivation = startChild
+  const retried = await api(rejectedTask)
+  assert.equal(retried.id, rejected.id)
+  assert.equal(retried.targetSessionId, rejected.targetSessionId)
+  assert.equal(retried.status, 'queued')
+  assert.equal(children.has(retried.targetSessionId), true)
   const opens = []
   managed.openPrimary = async id => {
     opens.push(id)

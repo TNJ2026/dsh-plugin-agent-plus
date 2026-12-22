@@ -48,8 +48,7 @@ function clientModule(name, legacy) {
   }
 }
 
-
-test('client shows approvals and validation errors, preserves drafts, and follows the personal preset', async t => {
+for (const legacy of [false, true]) test('client shows approvals and validation errors, preserves drafts, and follows the personal preset' + (legacy ? ' (legacy menu)' : ''), async t => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' })
   const { window } = dom
   const { document } = window
@@ -78,7 +77,7 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   } } }
   window.__ModuleLoader__ = { load({ id, factory }) {
     assert.equal(id, 'dsh-plugin-agent-plus')
-    disposeSlots = factory(name => { assert.equal(name, 'react'); return React }).apply({
+    disposeSlots = factory(name => clientModule(name, legacy)).apply({
       sessions: { list: { getSnapshot: () => state, subscribe: listener => {
         sessionListeners.add(listener)
         return () => sessionListeners.delete(listener)
@@ -95,9 +94,16 @@ test('client shows approvals and validation errors, preserves drafts, and follow
     })
   } }
 
+  const loading = [
+    { name: 'mcp__db__query', group: 'MCP · db', description: '查询数据', defaultDeferred: true, override: null },
+    { name: 'mcp__db__write', group: 'MCP · db', description: '写入数据', defaultDeferred: true, override: null },
+    { name: 'read_file', group: 'DSH', description: '读取文件', defaultDeferred: false, override: null },
+  ]
   const submissions = []
   const decision = []
   let saved = '初始记忆'
+  let locked = saved
+  const applied = []
   let items = [{ id: 'proposal-1', source: 'review', origin: { sessionId: 'session-1', messageId: 'message-1', excerpt: '以前的原话' },
     request: { action: 'add', target: 'memory', content: '新的经验', applies_when: '仅 Web', on_demand: true } }]
   const review = {
@@ -114,16 +120,18 @@ test('client shows approvals and validation errors, preserves drafts, and follow
     paths: { project: '/repo/.dsh/skills/deploy-web/SKILL.md', personal: '/home/.dsh/skills/deploy-web/SKILL.md' } }]
   const skillReview = { ...review, proposals: { queued: 1, duplicate: 0, blocked: 0, approved: 0, rejected: 0 } }
   const toolSearchChanges = []
-  let toolSearch = { enabled: false, tools: ['mcp__*'], supported: true }
+  const overrides = new Map()
+  let globalEnabled = false
   let cacheStatsV2 = false
   let cacheFails = false
-  const cacheOptions = { previewThreshold: 6000, previewTokens: 4096 }
-  const flags = { cacheContentPreview: true, cacheScheduledOffload: true, promptCacheEnabled: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
+  const cacheOptions = { previewThreshold: 6000, previewTokens: 4096, historyDays: 30, compressionTokens: 32000, idleMs: 30000, dailyBudget: 0.50 }
+  const flags = { cacheContentPreview: true, cacheScheduledOffload: true, cacheStablePrefix: true, cacheDiagnostics: true, cacheBySession: true,
+    cacheShowCosts: true, cacheObserve: false, cacheHistory: true, promptCacheEnabled: true, promptCacheAutoCompact: false, promptCacheAutoRenew: false, cleanupWorkspaceMemory: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
     if (url.endsWith('/prompt-cache')) {
       if (cacheFails) return Response.json({ error: 'retry' }, { status: 500 })
       const totals = {
-          normal: { compared: 2, baseline: 0.1, comparedCost: 0.025, misses: 2, change_append: 1, change_tools: 1, requests: 3, unpriced: 1, unknownCache: 1, unknownUsage: 0, cacheReadTokens: 750, measuredPromptTokens: 1000, estimatedCost: 0.025 },
+          normal: { webPreviews: 2, webSkippedTokens: 4567, webReads: 1, webReadTokens: 200, webSearches: 1, webRanges: 0, webSaved: 0.4, webReadCost: 0.2, compared: 2, baseline: 0.1, comparedCost: 0.025, misses: 2, change_append: 1, change_tools: 1, requests: 3, unpriced: 1, unknownCache: 1, unknownUsage: 0, cacheReadTokens: 750, measuredPromptTokens: 1000, estimatedCost: 0.025 },
           cache_warm: { requests: 1, unpriced: 0, estimatedCost: 0.000012 },
       }
       const periods = Object.fromEntries([1,7,30].map(d => {
@@ -157,12 +165,23 @@ test('client shows approvals and validation errors, preserves drafts, and follow
       return Response.json({ values: flags, cacheOptions, toolSearchSupported: false, tools: ['mcp__*'],
         limits: { batchTurns: 9, memoryDaily: 11, skillDaily: 6, minToolCalls: 4 } })
     }
-    if (url.endsWith('/tool-search')) {
-      if (options.method === 'POST') {
-        toolSearchChanges.push(JSON.parse(options.body))
-        toolSearch = { ...toolSearch, ...JSON.parse(options.body) }
+    if (url.endsWith('/tool-search/tools')) {
+      if (options.body) {
+        const { names, deferred } = JSON.parse(options.body)
+        for (const row of loading) if (names.includes(row.name)) row.override = deferred
       }
-      return Response.json(toolSearch)
+      return Response.json({ items: loading })
+    }
+    if (url.includes('/tool-search')) {
+      const input = options.body && JSON.parse(options.body)
+      const id = input?.sessionId ?? new URL(url, 'http://host/').searchParams.get('sessionId')
+      assert.ok(id)
+      if (input) {
+        toolSearchChanges.push(input)
+        overrides.set(id, input.enabled)
+      }
+      const override = overrides.get(id) ?? null
+      return Response.json({ enabled: override ?? globalEnabled, globalEnabled, override, tools: ['mcp__*'], supported: true })
     }
     if (url.endsWith('/skills')) {
       if (options.method === 'POST') {
@@ -172,7 +191,13 @@ test('client shows approvals and validation errors, preserves drafts, and follow
       }
       return Response.json({ items: skillItems, review: skillReview })
     }
-    if (url.includes('/session?')) return Response.json({ mode: 'locked', injection: 'on' })
+    if (url.includes('/session?')) {
+      if (options.method === 'POST') {
+        applied.push([url, JSON.parse(options.body)])
+        locked = saved
+      }
+      return Response.json({ mode: 'locked', injection: 'on', snapshot: { memory: locked, soul: '旧风格', user: '旧偏好' } })
+    }
     if (url.endsWith('/files')) {
       if (options.method === 'POST') {
         const change = JSON.parse(options.body)
@@ -195,42 +220,112 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.deepEqual(registrations, ['个人上下文'])
   assert.equal(settings.get('settings.section'), settings.get('plugins.bundle.config'))
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
+  const expand = async title => {
+    const control = [...mount.querySelectorAll('summary,button[aria-expanded]')].find(el => el.textContent.startsWith(title))
+    assert.ok(control, title)
+    await React.act(async () => control.click())
+    return control.parentElement
+  }
+  await expand('高级设置')
   const switches = [...mount.querySelectorAll('[role=switch]')]
-  const switchFor = title => switches.find(input => document.getElementById(input.getAttribute('aria-labelledby')).textContent === title)
-  assert.equal(switches.length, 14)
+  const switchFor = title => switches.find(input => (input.getAttribute('aria-label') ||
+    document.getElementById(input.getAttribute('aria-labelledby')).textContent) === title)
+  const isChecked = title => switchFor(title).checked ?? switchFor(title).getAttribute('aria-checked') === 'true'
+  assert.equal(switches.length, 22)
+  const stats = mount.querySelector('.ap-cache')
+  assert.doesNotMatch(stats.querySelector('.ap-cache-head').textContent, /北京时间/)
+  assert.equal(switchFor('网页按需读取'), undefined)
+  assert.equal(switchFor('长文本按需读取'), undefined)
   assert.equal(switchFor('长内容按需读取'), undefined)
   assert.equal(switchFor('定时任务旧网页卸载'), undefined)
   assert.doesNotMatch(mount.textContent, /触发长度|预览长度/)
-  const stats = mount.querySelector('.ap-cache')
-  assert.doesNotMatch(stats.querySelector('.ap-cache-head').textContent, /北京时间/)
-  assert.match(stats.textContent, /75\.0%.*1 次未估价/)
-  assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', 'CNY 0.03', 'CNY 0.00', 'CNY 0.10', 'CNY 0.03', 'CNY 0.07'])
-  assert.match(stats.textContent, /节省 75.0%.*未命中分析（2 次请求）.*仅追加消息.*工具声明/)
-  assert.equal(stats.querySelector('li > div:nth-child(2) strong').textContent, 'CNY 0.00')
+  assert.equal(isChecked('压缩后台评估'), false)
+  const cachePanel = mount.querySelector('section[aria-label="提示词缓存"]')
+  const parameters = [
+    ['历史统计保留时间', 'historyDays', '30 天', 90, '90 天'],
+    ['自动压缩上下文门槛', 'compressionTokens', '32K tokens', 64000, '64K tokens'],
+    ['自动压缩空闲时间', 'idleMs', '30 秒', 60000, '1 分钟'],
+  ]
+  assert.equal(cachePanel.querySelectorAll('.ap-menu-field').length, parameters.length)
+  for (const [title, key, current, next, nextLabel] of parameters) {
+    if (legacy) {
+      const select = cachePanel.querySelector('select[aria-label="' + title + '"]')
+      assert.equal(select.selectedOptions[0].textContent, current)
+      await React.act(async () => {
+        select.value = String(next)
+        select.dispatchEvent(new window.Event('change', { bubbles: true }))
+      })
+    } else {
+      const button = cachePanel.querySelector('button.ap-menu-trigger[aria-label="' + title + '，' + current + '"]')
+      assert.ok(button.querySelector('svg'))
+      await React.act(async () => button.click())
+      const entries = [...cachePanel.querySelectorAll('[role=menuitem]')]
+      assert.equal(entries.find(item => item.getAttribute('aria-checked') === 'true').textContent, current)
+      await React.act(async () => entries.find(item => item.textContent === nextLabel).click())
+      assert.equal(button.getAttribute('aria-expanded'), 'false')
+      assert.equal(button.textContent, nextLabel)
+    }
+    assert.equal(cacheOptions[key], next)
+  }
+  if (!legacy) {
+    assert.equal(switchFor('提示词前缀优化').tagName, 'BUTTON')
+    await React.act(async () => cachePanel.querySelector('[aria-label^="历史统计保留时间，"]').click())
+    await React.act(async () => [...cachePanel.querySelectorAll('[role=menuitem]')].find(el => el.textContent === '7 天').click())
+    assert.match(mount.querySelector('[role=dialog]').textContent, /清除期限外/)
+    await React.act(async () => mount.querySelector('[data-modal-autofocus]').click())
+    assert.equal(cacheOptions.historyDays, 90)
+  }
+  assert.equal(flags.cacheContentPreview, true)
+  assert.equal(flags.cacheScheduledOffload, true)
+  assert.equal(cacheOptions.previewThreshold, 6000)
+  assert.equal(cacheOptions.previewTokens, 4096)
+  const assertNoPreviewStats = () => assert.doesNotMatch(stats.textContent, /长内容按需读取|预览省略量|回读量|关键词定位|范围回读|预览上限/)
+  assertNoPreviewStats()
+  assert.equal(switchFor('费用统计'), undefined)
+  assert.doesNotMatch(mount.textContent, /每日压缩预算|费用统计|预估费用|缓存预计节省/)
+  assert.equal(isChecked('自动压缩'), false)
+  assert.equal(isChecked('自动续期'), false)
+  const renewalHint = () => document.getElementById(switchFor('自动续期').getAttribute('aria-describedby')).textContent
+  assert.match(renewalHint(), /会话空闲.*缓存到期前.*尝试延长缓存有效期.*可能产生费用.*开启后也不会发送续期请求/)
+  assert.doesNotMatch(stats.textContent, /缓存感知压缩|续期记录|缓存续期/)
+  await React.act(async () => switchFor('自动压缩').click())
+  assert.equal(flags.promptCacheAutoCompact, true)
+  assert.doesNotMatch(stats.textContent, /续期记录/)
+  await React.act(async () => switchFor('自动续期').click())
+  assert.equal(flags.promptCacheAutoRenew, true)
+  for (const title of ['缓存感知压缩', '调度与跳过记录', '未命中分析', '分模型统计', '续期记录']) await expand(title)
+  const assertNoAmounts = () => assert.doesNotMatch(stats.textContent, /CNY|¥|费用|估价|节省|净收益|净支出|收益率|成本|剩余预算|单价|价格版本/)
+  assertNoAmounts()
+  assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', '3 次请求', '1 次请求'])
+  assertNoPreviewStats()
+  assert.match(stats.textContent, /未命中分析（2 次请求）.*仅追加消息.*工具声明/)
   assert.match(stats.textContent, /续期记录（1）.*续期成功.*fixture.*demo.*s1.*9,000/)
   assert.match(stats.textContent, /工具缓存复用 · 已评估 1 次，额外符合压缩条件 0 次/)
-  assert.match(stats.textContent, /缓存感知压缩 · 仅评估.*无需等待缓存到期.*提前压缩 · 活跃度或预计续聊次数不足.*76.5%.*32,400 tokens.*预计续聊 3 次.*原预测 4 次.*至少需 6 次.*CNY 0.01/)
+  assert.match(stats.textContent, /缓存感知压缩 · 仅评估.*无需等待缓存到期.*提前压缩 · 活跃度或预计续聊次数不足.*76.5%.*32,400 tokens.*预计续聊 3 次.*原预测 4 次/)
   assert.match(stats.textContent, /已观察满 24 小时 12 条，观察中 2 条/)
   const ranges = stats.querySelectorAll('.ap-period button')
   assert.equal(ranges.length, 3)
   await React.act(async () => ranges[1].click())
-  assert.deepEqual([...stats.querySelectorAll('tbody td:last-child')].map(el => el.firstChild.textContent), ['CNY 0.03', 'CNY 0.03'])
-  assert.match(stats.textContent, /9 次请求.*每日费用趋势.*12-18.*分模型统计.*flash/)
+  assert.deepEqual([...stats.querySelectorAll('tbody td:last-child')].map(el => el.firstChild.textContent), ['75.0%', '75.0%'])
+  assert.match(stats.textContent, /9 次请求.*每日请求与命中率.*12-18.*分模型统计.*flash/)
   await React.act(async () => ranges[2].click())
   assert.match(stats.textContent, /32 次请求/)
-  const sessionDetails = [...stats.querySelectorAll('details')].find(el => el.textContent.includes('分会话统计'))
-  await React.act(async () => {
-    sessionDetails.open = true
-    sessionDetails.dispatchEvent(new window.Event('toggle'))
-    await new Promise(resolve => setTimeout(resolve, 15))
-  })
-  assert.match(sessionDetails.textContent, /Flash 测试.*76.0%.*CNY 0.19.*CNY 0.34/)
+  const sessionDetails = await expand('分会话统计')
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
+  assert.match(sessionDetails.textContent, /Flash 测试.*76.0%/)
+  assertNoAmounts()
   cacheStatsV2 = true
   await React.act(async () => ranges[0].click())
   await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
-  assert.match(stats.textContent, /压缩成功率100.0%.*预计压缩净收益CNY 0.02.*今日剩余预算CNY 0.45.*实际续聊 7 次.*已回本（第 6 次）/)
-  assert.match(stats.textContent, /模拟收益 · 追踪中 1 条.*摘要估价 CNY 0.03.*实际续聊 2 次 · 缓存读取 24,000 tokens（3 次请求）.*模拟净支出 CNY 0.00（收益率 -10.00%）/)
+  assert.match(stats.textContent, /压缩成功率100.0%.*实际续聊 7 次/)
+  assert.match(stats.textContent, /续聊观察 · 追踪中 1 条.*实际续聊 2 次 · 缓存读取 24,000 tokens（3 次请求）/)
+  assertNoAmounts()
+  await React.act(async () => switchFor('自动续期').click())
+  await React.act(async () => switchFor('自动压缩').click())
+  assert.doesNotMatch(stats.textContent, /缓存感知压缩|续期记录|缓存续期/)
   await React.act(async () => switchFor('提示词缓存监测').click())
+  assert.equal(switchFor('自动压缩').disabled, true)
+  assert.equal(switchFor('自动续期').disabled, true)
   assert.equal(flags.promptCacheEnabled, false)
   assert.match(stats.textContent, /监测已关闭/)
   cacheFails = true
@@ -244,25 +339,51 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
   assert.match(mount.textContent, /每 9 轮.*每天最多 11 次/)
   assert.equal(switchFor('工具按需加载').disabled, true)
+  const panel = mount.querySelector('.ap-tools')
+  const click = async el => React.act(async () => el.click())
+  await click(panel.querySelector('button'))
+  const search = panel.querySelector('[type=search]')
+  const filter = async value => React.act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(search, value)
+    search.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const batch = text => click([...panel.querySelectorAll('button')].find(button => button.textContent === text))
+  const all = panel.querySelector('[aria-label="全选当前结果"]')
+  await click(panel.querySelector('[aria-label="全选 MCP · db"]'))
+  assert.ok(all.indeterminate)
+  await batch('设为常驻')
+  assert.deepEqual(loading.map(row => row.override), [false, false, null])
+  await filter('查询')
+  assert.equal(panel.querySelectorAll('select').length, 1)
+  await click(all)
+  await batch('恢复默认')
+  assert.deepEqual(loading.map(row => row.override), [null, false, null])
+  await filter('dsh')
+  const single = panel.querySelector('select')
+  await React.act(async () => {
+    single.value = 'deferred'
+    single.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  assert.equal(loading[2].override, true)
+  await click(all)
+  await filter('WRITE')
+  assert.match(panel.textContent, /已选 0/)
+  await click(panel.querySelector('[aria-label="选择 mcp__db__write"]'))
+  await batch('设为按需')
+  assert.deepEqual(loading.map(row => row.override), [null, true, true])
+  await filter('missing')
+  assert.match(panel.textContent, /没有匹配/)
   await React.act(async () => switchFor('后台记忆复盘').click())
+  assert.equal(isChecked('删除项目时自动清理工作区记忆'), true)
+  await React.act(async () => switchFor('删除项目时自动清理工作区记忆').click())
+  assert.equal(flags.cleanupWorkspaceMemory, false)
   assert.equal(flags.reviewEnabled, false)
   assert.equal(switchFor('纠正后提前复盘').disabled, true)
   await React.act(async () => switchFor('后台生成skill').click())
   assert.equal(switchFor('后台生成skill').checked, false)
   assert.match(mount.querySelector('[role=alert]').textContent, /测试写入失败/)
-  await React.act(async () => root.render(React.createElement(view, {
-    sessionId: 'current', useSession: select => select({}), useSessions: select => select(state),
-  })))
-  assert.match(mount.textContent, /已锁定个人上下文。.*首次发送消息时保存的 Soul.*之后新建的个人助手会话中自动加载/)
-  assert.match(mount.textContent, /发送消息即自动匹配相关按需记忆/)
-  assert.match(mount.textContent, /session-1.*message-1.*以前的原话.*仅 Web/)
-  assert.match(mount.textContent, /发送消息时自动匹配召回/)
-  assert.match(mount.textContent, /采纳 1\/2（50%） · 重复 2\/6（33%）/)
-  assert.match(mount.textContent, /2\/4 次报告用量 · 输入 140 tokens · 缓存读\/写 200\/10 tokens · 输出 60 tokens/)
-
-  const memory = mount.querySelector('#dsh-personal-context-panel-memory textarea')
+  const memory = mount.querySelector('#dsh-personal-context-tab-memory-panel textarea')
   const save = mount.querySelector('button[aria-label="保存 Memory"]')
-  const approve = mount.querySelector('button.pc-approve')
   const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
   const write = value => React.act(async () => {
     setValue.call(memory, value)
@@ -270,26 +391,82 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   })
   const draft = '<!-- dsh-memory-record:abcd -->'
   await write(draft)
-  assert.equal(approve.disabled, true)
   await React.act(async () => save.click())
   assert.equal(memory.value, draft)
   assert.match(mount.textContent, /草稿包含保留标记，请移除/)
   assert.deepEqual(submissions, [{ field: 'memory', value: draft, revision: 'revision-1' }])
 
   const memoryTab = mount.querySelector('#dsh-personal-context-tab-memory')
-  await React.act(async () => memoryTab.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
-  assert.equal(document.activeElement.id, 'dsh-personal-context-tab-soul')
+  const editor = mount.querySelector('.ap-context')
+  assert.equal(editor.querySelectorAll('[role=tab]').length, 3)
+  assert.equal(editor.querySelectorAll('.ap-context-actions button').length, 2)
+  if (legacy) {
+    await React.act(async () => memoryTab.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+    assert.equal(document.activeElement.id, 'dsh-personal-context-tab-soul')
+  } else {
+    assert.equal(save.dataset.variant, 'primary')
+    assert.equal(save.dataset.size, 'sm')
+    await click(editor.querySelector('#dsh-personal-context-tab-soul'))
+  }
+  const selectedTab = editor.querySelector('[role=tab][aria-selected=true]')
+  assert.equal(selectedTab.textContent, 'Soul')
+  assert.equal(document.getElementById(selectedTab.getAttribute('aria-controls')).getAttribute('aria-hidden'), 'false')
+  assert.equal(editor.querySelector('[aria-label="保存 Soul"]').disabled, true)
   await React.act(async () => memoryTab.click())
   assert.equal(memory.value, draft)
   await write('修改后的记忆')
   await React.act(async () => save.click())
   assert.match(mount.textContent, /已保存 Memory/)
+  await React.act(async () => root.render(React.createElement(view, {
+    sessionId: 'current', useSession: select => select({}), useSessions: select => select(state),
+  })))
+  assert.match(mount.textContent, /使用下方只读快照，设置变更不会自动同步/)
+  assert.match(mount.textContent, /发送消息即自动匹配相关按需记忆/)
+  const rows = mount.querySelectorAll('.pc-approvals')
+  assert.equal(rows.length, 2)
+  for (const row of rows) {
+    const toggle = row.querySelector(legacy ? 'summary' : 'button')
+    if (!legacy) assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    await click(toggle)
+    assert.ok(row.querySelector('.pc-approval-body'))
+  }
+  assert.match(mount.textContent, /session-1.*message-1.*以前的原话.*仅 Web/)
+  assert.match(mount.textContent, /发送消息时自动匹配召回/)
+  assert.match(mount.textContent, /采纳 1\/2（50%） · 重复 2\/6（33%）/)
+  assert.match(mount.textContent, /2\/4 次报告用量 · 输入 140 tokens · 缓存读\/写 200\/10 tokens · 输出 60 tokens/)
+
+  assert.equal(mount.querySelector('textarea'), null)
+  const snapshot = mount.querySelector('.pc-snapshot')
+  assert.equal(snapshot.parentElement.lastElementChild, snapshot)
+  const snapshotStyle = window.getComputedStyle(snapshot.querySelector('pre'))
+  assert.equal(snapshotStyle.maxHeight, 'none')
+  assert.equal(snapshotStyle.overflow, 'visible')
+  assert.equal(snapshotStyle.whiteSpace, 'pre-wrap')
+  const snapshotText = () => mount.querySelector('.pc-snapshot').textContent
+  assert.match(snapshotText(), /初始记忆.*旧风格.*旧偏好/)
+  assert.doesNotMatch(snapshotText(), /修改后的记忆/)
+  const applyLatest = () => mount.querySelector('.pc-snapshot button')
+  window.confirm = () => false
+  await click(applyLatest())
+  if (!legacy) {
+    assert.match(mount.querySelector('[role=dialog]').textContent, /重建提示词缓存/)
+    await click(mount.querySelector('[data-modal-autofocus]'))
+    assert.equal(mount.querySelector('[role=dialog]'), null)
+  }
+  assert.equal(applied.length, 0)
+  window.confirm = text => { assert.match(text, /重建提示词缓存/); return true }
+  await click(applyLatest())
+  if (!legacy) await click(mount.querySelector('[role=dialog] [data-variant=primary]'))
+  assert.deepEqual(applied, [['api/dsh-personal-context/session?id=current', { action: 'apply' }]])
+  assert.match(snapshotText(), /修改后的记忆/)
+  assert.match(mount.textContent, /下次请求生效/)
+  const approve = mount.querySelector('button.pc-approve')
   assert.equal(approve.disabled, false)
   await React.act(async () => approve.click())
   assert.deepEqual(decision, [{ id: 'proposal-1', decision: 'approve' }])
   assert.match(mount.textContent, /已批准并写入记忆/)
 
-  assert.match(mount.textContent, /生成skill1 项待审批/)
+  assert.match(mount.textContent, /技能审批1 项待审批/)
   assert.match(mount.textContent, /默认 5 次.*自动复盘.*SKILL.md 草稿/)
   assert.match(mount.textContent, /批准后保存为项目技能或个人技能/)
   assert.match(mount.textContent, /新建技能 · deploy-web.*部署流程已验证.*session-2/)
@@ -301,15 +478,36 @@ test('client shows approvals and validation errors, preserves drafts, and follow
   assert.match(mount.textContent, /已保存技能：\/repo\/\.dsh\/skills\/deploy-web\/SKILL\.md/)
   assert.match(mount.textContent, /暂无技能提议/)
 
-  const toolSwitch = mount.querySelector('input[role="switch"]')
-  assert.equal(toolSwitch.checked, false)
-  assert.match(mount.textContent, /工具按需加载.*不预先列出 mcp__\* 工具/)
-  await React.act(async () => toolSwitch.click())
-  assert.deepEqual(toolSearchChanges, [{ enabled: true }])
-  assert.equal(toolSwitch.checked, true)
-  assert.match(mount.textContent, /已开启，对之后新建的个人助手会话生效/)
-
+  const selector = () => mount.querySelector(legacy ? 'select[aria-label=工具按需加载]' : '.ap-menu-trigger')
+  const toolLabel = () => legacy ? selector().selectedOptions[0].textContent : selector().textContent
+  const choose = async mode => {
+    if (legacy) return React.act(async () => {
+      selector().value = mode
+      selector().dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+    await click(selector())
+    await click(mount.querySelectorAll('[role=menuitem]')[['inherit', 'on', 'off'].indexOf(mode)])
+  }
+  assert.equal(toolLabel(), '跟随全局（已关闭）')
+  assert.match(mount.textContent, /工具按需加载.*按需加载 mcp__\* 工具/)
+  await choose('on')
+  assert.equal(toolLabel(), '开启')
+  await choose('off')
+  globalEnabled = true
+  await React.act(async () => window.dispatchEvent(new window.Event('agent-plus-settings')))
+  assert.equal(toolLabel(), '关闭')
+  await choose('inherit')
+  assert.equal(toolLabel(), '跟随全局（已开启）')
+  assert.deepEqual(toolSearchChanges, [true, false, null].map(enabled => ({ sessionId: 'current', enabled })))
+  assert.match(mount.textContent, /已保存，下轮对话生效/)
   state.byId.current.projectionValues.agentPreset = 'standard'
+  for (const listener of sessionListeners) listener()
+  assert.equal(registrations.at(-1), '会话工具')
+  await React.act(async () => root.render(React.createElement(view, { sessionId: 'ordinary', useSession: select => select({}) })))
+  assert.ok(!mount.querySelector('textarea'))
+  await choose('off')
+  assert.deepEqual(toolSearchChanges.at(-1), { sessionId: 'ordinary', enabled: false })
+  state.byId.current.retainedBy.mainView = 0
   for (const listener of sessionListeners) listener()
   assert.equal(view, null)
 })
@@ -371,6 +569,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
   const mentionResults = []
+  let manualStatus = { status: 'running' }
+  let manualRequests = 0
+  let manualFailure = false
   let polls = 0
   async function fetch(url, options) {
     if (url.endsWith('/antigravity')) {
@@ -384,6 +585,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
       assert.deepEqual(JSON.parse(options.body), { action: 'connect' })
       return Response.json({ auth: 'chatgpt', models: [{ id: 'test-model', name: 'Codex Test' }] })
     }
+    if (url.endsWith('/files')) return Response.json({ values: { memory: '', soul: '', user: '' }, revisions: {} })
     if (url.endsWith('/settings')) return Response.json({ scheduleNative: true, values: {}, limits: {}, tools: [] })
     if (url.endsWith('/delivery')) {
       const op = JSON.parse(options.body)
@@ -415,9 +617,13 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
           targetSessionId: 'native-child', status: 'running', messageId: 'native-message' },
         ...(op.anchor === 'receipt' && { receiptKnown: true }),
       })
+      if (op.action === 'historyCard' && op.anchorId === 'manual-command' && manualFailure) {
+        manualRequests++
+        return Response.json({ error: 'offline' }, { status: 503 })
+      }
       if (op.action === 'historyCard') return Response.json({ ...(op.anchor === 'receipt' && { receiptKnown: op.sessionId === 'aux' }), item: op.sessionId !== 'aux' ? null :
         op.anchor === 'command' && op.anchorId === 'manual-command' ?
-          { id: 'manual', task: '手动任务', targetName: '研究助手', targetSessionId: 'fixed', status: 'running' } :
+          (manualRequests++, { id: 'manual', task: '手动任务', targetName: '研究助手', targetSessionId: 'fixed', ...manualStatus }) :
         op.anchor === 'tool' && op.anchorId === 'delegate-call' ?
           { id: 'tool', task: '智能体指派任务', targetName: '日报助手', targetSessionId: 'other', status: 'completed', reply: '## 任务完成结果\n\n- **通过**\n- [报告](https://example.com)' } : null })
       if (op.action === 'trace') return Response.json({ items: [{ kind: 'tool', name: 'read', status: 'completed' }, { kind: 'text', text: '**读取完成**\n\n~~~js\nconsole.log(1)\n~~~' }] })
@@ -531,6 +737,34 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await renderHistory('blank')
   assert.equal(mount.querySelectorAll('[aria-label="委派任务"]').length, 0)
   assert.match(mount.querySelector('details summary').textContent, /委派回执（原始记录）/)
+  const timers = []
+  const realTimeout = globalThis.setTimeout
+  const timerMock = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms >= 2000) timers.push({ fn, ms })
+    return realTimeout(fn, ms, ...args)
+  })
+  manualStatus = { status: 'unknown' }
+  await React.act(async () => root.render(React.createElement(slots.get('conversation.chat.node'), { sessionId: 'aux', node: commandNode })))
+  assert.match(mount.textContent, /投递待核对/)
+  assert.equal(timers.at(-1).ms, 4000)
+  await React.act(async () => { await timers.at(-1).fn() })
+  assert.equal(timers.at(-1).ms, 8000)
+  manualStatus = { status: 'unknown', checksExhausted: true }
+  const timersBefore = timers.length
+  await React.act(async () => { await timers.at(-1).fn() })
+  assert.equal(timers.length, timersBefore)
+  const requestsBefore = manualRequests
+  await React.act(async () => window.dispatchEvent(new window.CustomEvent('agent-plus-delegation', { detail: 'aux' })))
+  assert.equal(manualRequests, requestsBefore + 1)
+  assert.equal(timers.length, timersBefore)
+  await React.act(async () => mount.querySelector('button[aria-label="展开委派任务 研究助手"]').click())
+  assert.match(mount.textContent, /读取完成/)
+  assert.equal(timers.length, timersBefore)
+  manualFailure = true
+  await React.act(async () => window.dispatchEvent(new window.CustomEvent('agent-plus-delegation', { detail: 'aux' })))
+  assert.equal(manualRequests, requestsBefore + 2)
+  assert.equal(timers.length, timersBefore)
+  timerMock.mock.restore()
   calls.length = 0
   await React.act(async () => root.render(React.createElement(view)))
   const click = async label => React.act(async () => {
@@ -680,6 +914,8 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   await chooseModel('agent-plus-codex', 'test-model')
   assert.match(models.querySelector('summary').textContent, /Codex App Server \/ Codex Test/)
   await chooseBackend('agent-plus-claude')
+  assert.equal(modelSelect().value, 'unselected')
+  assert.ok([...mount.querySelectorAll('button')].find(button => button.textContent === '保存').disabled)
   assert.equal(nativeAccess().checked, true)
   await click('连接 Claude')
   assert.doesNotMatch(models.textContent, /ChatGPT ·/)

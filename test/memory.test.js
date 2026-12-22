@@ -52,7 +52,7 @@ async function setup(t, memory = '已有记忆') {
     approve: ({ approvalId }) => approvals.resolve(approvalId, 'approve', signal),
     propose: args => execute('memory', { target: 'memory', ...args }),
     search: async query => (await execute('memory_search', { query })).results,
-    execute, reopen, stores, metrics,
+    execute, reopen, stores, metrics, dir,
   }
 }
 
@@ -74,6 +74,21 @@ test('on-demand memory requires approval, retains evidence and stays out of the 
   assert.equal(files.save('memory', '更新常驻内容', files.readField('memory').revision), true)
   assert.equal((await search('Web'))[0].id, result.id)
   assert.ok((await execute('memory_search', { query: 'Web' }, false)).error)
+})
+
+test('English memory search supports common word forms while retaining word boundaries', async t => {
+  const passwords = 'Passwords rotate monthly'
+  const deployment = 'Use pnpm for deployment'
+  const database = 'The production database password rotation happens in March'
+  const { search } = await setup(t, [passwords, deployment, database].join('\n§\n'))
+  assert.ok((await search('password')).some(result => result.excerpt === passwords))
+  assert.ok((await search('passwords')).some(result => result.excerpt === database))
+  for (const query of ['deploy', 'How do I deploy?', 'deployed', 'deploying']) {
+    assert.deepEqual((await search(query)).map(result => result.excerpt), [deployment])
+  }
+  for (const query of ['what is the weather in Paris today', 'a', 'data', 'word', 'duct']) {
+    assert.deepEqual(await search(query), [], query)
+  }
 })
 
 test('record IDs survive replacement, stale approvals conflict, and deletion removes search hits', async t => {
@@ -607,4 +622,56 @@ test('live review toggles skip turns from the disabled interval', { timeout: 300
   runner.notify(3)
   await runner.through(3)
   assert.deepEqual(runner.requests.map(request => request.turns[0].user), ['项目 0 使用 8080 端口', '项目 2 使用 8080 端口'])
+})
+
+test('only a committed project removal clears its exact memory, journals and approvals', async t => {
+  const { watchWorkspaceRemoval } = await import('../lib/workspace-cleanup.js')
+  const { dir, files, approvals, approve } = await setup(t)
+  const agentId = randomUUID()
+  const agent = openTextFiles(join(dir, 'managed-agents', agentId),
+    Object.fromEntries(['memory', 'user', 'soul'].map(key => [key, { get: () => 'agent' }])))
+  const workspace = join(dir, 'a')
+  const other = join(dir, 'ab')
+  const signal = new AbortController().signal
+  const add = (path, content) => approvals.stage({ action: 'add', target: 'memory', scope: 'workspace', content },
+    'chat', signal, undefined, undefined, undefined, path)
+  for (const path of [workspace, other]) {
+    await approve(await add(path, '测试记忆'))
+    await add(path, '待审批')
+    const store = files.workspaceMemory(path)
+    store.journal.recall(['a'])
+    const owned = agent.workspaceMemory(path)
+    owned.saveMemory(store.readMemory().records, owned.readMemory().revision)
+  }
+  let enabled = false
+  const items = new Map([['one', workspace], ['two', other]])
+  const get = id => ({ id, path: items.get(id) })
+  const ctx = { profileContext: { dir }, logger: { warn: assert.fail },
+    workspaceRegistry: { get, list: () => [...items.keys()].map(get) },
+    on(name, handler) { assert.equal(name, 'domain/changed'); return handler } }
+  const emit = watchWorkspaceRemoval(ctx, { enabled: () => enabled }, { list: () => [{ id: agentId }] }, approvals, approvals)
+  const remove = key => emit({ domain: 'workspace', table: 'workspaces', key, operation: 'deleted' })
+  items.delete('one')
+  remove('one')
+  enabled = true
+  remove('one')
+  emit({ domain: 'workspace', table: 'workspaces', key: 'rollback', operation: 'put', value: { path: workspace } })
+  remove('rollback')
+  items.set('new', workspace)
+  emit({ domain: 'workspace', table: '', operation: 'put', value: { workspaceIds: [...items.keys()] } })
+  emit({ domain: 'workspace', table: '', operation: 'put', value: { workspaceIds: ['two'] } })
+  assert.equal(files.workspaceMemory(workspace).readMemory().records.length, 1)
+  assert.equal(approvals.list().length, 2)
+  items.delete('new')
+  remove('new')
+  await new Promise(resolve => setImmediate(resolve))
+  for (const owner of [files, agent]) {
+    const target = owner.workspaceMemory(workspace)
+    assert.deepEqual(target.readMemory().records, [])
+    assert.deepEqual(target.journal.history(), [])
+    assert.equal(target.journal.recalls().size, 0)
+    assert.equal(owner.workspaceMemory(other).readMemory().records.length, 1)
+  }
+  assert.deepEqual(approvals.list().map(p => p.workspace), [other])
+  assert.deepEqual(files.read(), { memory: '已有记忆', user: '已有偏好', soul: '现有设定' })
 })

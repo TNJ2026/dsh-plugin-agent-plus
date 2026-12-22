@@ -64,8 +64,8 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       return () => delete services[name]
     },
     connection: { fetch: { register: route => routes.set(route.path, route.fetch) } },
-    tools: { register: tool => {
-      tools.set(tool.name, tool)
+    tools: { register: (tool, options) => {
+      tools.set(tool.name, { ...tool, when: options?.when })
       return () => tools.delete(tool.name)
     } },
     systemPrompt: { context: definition => {
@@ -75,9 +75,9 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     }, section: definition => { section = definition } },
     on: (event, listener) => {
       const previous = events.get(event)
-      events.set(event, event === 'agent/created' && previous ? async payload => {
-        await previous(payload)
-        await listener(payload)
+      events.set(event, ['agent/created', 'session/event'].includes(event) && previous ? async (...args) => {
+        await previous(...args)
+        await listener(...args)
       } : listener)
       return () => events.delete(event)
     },
@@ -115,6 +115,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
   }
   return {
     dir,
+    toolAvailable: (name, agent) => tools.get(name)?.when?.({ agent }),
     hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
     runtime,
     recallContext: (current, signal) => recallContext.text({ agent: { session: current }, signal }),
@@ -123,6 +124,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
     step: (current, signal, decision = enter, messages = []) => events.get('agent/pre-step')({ agent: { session: current }, signal, messages }, async () => decision),
     async activate(agent) { await events.get('agent/created')({ agent }) },
+    emitSession: (session, type) => events.get('session/event')(session, { type }),
     assemble(agent, signal) { return section.text({ agent, signal, modelSelection: agent.model.current() }) },
     managedStep(agent, signal, modelSelection, messages = []) {
       return events.get('agent/pre-step')({ agent, signal, modelSelection, messages }, async () => enter)
@@ -147,6 +149,33 @@ test('learn requires explicit user invocation and approval before writing', asyn
   assert.match(skill.content, /\.dsh\/skills\/<name>\/SKILL\.md/)
 })
 
+test('Kanban skill follows the board switch and supports a protected chat workflow', async t => {
+  const chat = session('planner', personalPreset)
+  chat.snapshotEvents = () => [{ type: 'step/start', data: { turn: 1, step: 1 } }]
+  const host = await mount(t, [chat], { sessions: new Map([[chat.id, chat]]) })
+  const toggle = enabled => host.request('settings', { key: 'kanban', enabled })
+  const call = (name, args) => host.runTool(chat, name, args, randomUUID())
+  assert.equal(host.skills.has('kanban'), false)
+  await toggle(true)
+  const skill = host.skills.get('kanban')
+  assert.deepEqual(skill.invocation, { modelInvocable: true, userInvocable: true })
+  assert.equal(skill.path, join(skill.resourceBase.path, 'SKILL.md'))
+  const { board } = await call('kanban_create_board', { name: 'Acceptance' })
+  const boardId = board.id
+  const { task } = await call('kanban_create', { boardId, title: 'Review', requireHumanReview: true })
+  const { task: read } = await call('kanban_show', { boardId, id: task.id })
+  assert.equal(read.requireHumanReview, true)
+  const result = await call('kanban_request_review', { boardId, id: read.id, revision: read.revision, summary: 'Report' })
+  assert.equal(result.task.status, 'review')
+  await toggle(false)
+  assert.equal(host.skills.has('kanban'), false)
+  assert.ok(host.skills.has('learn'))
+  assert.ok((await call('kanban_list', { boardId })).error)
+  await toggle(true)
+  assert.ok(host.skills.has('kanban'))
+  assert.equal((await call('kanban_list', { boardId })).tasks[0].status, 'review')
+})
+
 test('personal context locks the prompt actually assembled and later sessions use changed files', async t => {
   const current = session('current', personalPreset)
   const { dir, prompt, step, request } = await mount(t, [current])
@@ -158,9 +187,34 @@ test('personal context locks the prompt actually assembled and later sessions us
   await step(current, signal, { kind: 'enter', startsRequestSeries: true })
   assert.equal(prompt(current), initial)
   assert.match(prompt(session('new', personalPreset)), /后来修改/)
-  assert.deepEqual(await (await request('session?id=current')).json(), { mode: 'locked', injection: 'on' })
+  assert.deepEqual(await (await request('session?id=current')).json(), { mode: 'locked', injection: 'on',
+    snapshot: { memory: '初始记忆', soul: 'Soul 文本', user: 'User 文本' } })
   assert.equal((await request('session')).status, 400)
   assert.equal((await request('session?id=missing')).status, 404)
+})
+
+test('apply reads saved profile fields only for the selected idle personal session and refreshes its prompt', async t => {
+  const current = session('current', personalPreset, legacy)
+  const other = session('other', personalPreset, legacy)
+  const sub = session('child', personalPreset, legacy)
+  sub.header.origin = 'subagent'
+  const agents = new Map([[current.id, { status: 'running' }]])
+  const host = await mount(t, [current, other, sub, session('new', personalPreset), session('std', 'standard', legacy)], { agents })
+  const applyLatest = id => host.request('session?id=' + id, { action: 'apply' })
+  assert.equal((await (await host.request('session?id=current')).json()).snapshot.legacyText, legacy)
+  for (const id of ['current', 'child', 'new', 'std']) assert.equal((await applyLatest(id)).status, 409)
+  agents.get('current').status = 'idle'
+  assert.equal((await host.request('session?id=current', { action: 'apply', memory: 'override' })).status, 400)
+  const file = join(host.dir, 'personal-context', 'MEMORY.md')
+  writeFileSync(file, '最新内容')
+  const updated = await (await applyLatest('current')).json()
+  assert.deepEqual(updated.snapshot, { memory: '最新内容', soul: 'Soul 文本', user: 'User 文本' })
+  writeFileSync(file, '尚未应用')
+  const signal = new AbortController().signal
+  assert.match(host.prompt(current, signal), /最新内容/)
+  assert.equal((await host.step(current, signal)).startsRequestSeries, true)
+  assert.equal(host.prompt(other), legacy)
+  assert.deepEqual(await (await host.request('session?id=current')).json(), updated)
 })
 
 test('legacy context is retained in personal chat and replaced for other presets', async t => {
@@ -323,6 +377,182 @@ test('tool search API stores the switch for later personal chat Sessions and rej
   assert.deepEqual(await (await request('tool-search')).json(), { enabled: true, tools: ['mcp__*'], supported: false })
   assert.equal((await request('tool-search', { enabled: 'yes' })).status, 400)
   assert.equal((await request('tool-search', { enabled: true }, { 'content-type': 'text/plain' })).status, 415)
+})
+
+test('session tool search overrides stay independent from the global settings endpoint', async t => {
+  const { request } = await mount(t)
+  const state = async id => (await request('tool-search?sessionId=' + id)).json()
+  const save = async (sessionId, enabled) => (await request('tool-search', { sessionId, enabled })).json()
+  assert.equal((await state('first')).override, null)
+  assert.equal((await save('first', true)).enabled, true)
+  assert.equal((await state('second')).enabled, false)
+  await save('second', false)
+  await request('settings', { key: 'toolSearchEnabled', enabled: true })
+  assert.equal((await state('second')).enabled, false)
+  assert.equal((await state('third')).enabled, true)
+  assert.equal((await save('second', null)).enabled, true)
+  assert.equal((await state('first')).override, true)
+  assert.equal((await request('tool-search', { enabled: null })).status, 400)
+  assert.equal((await request('tool-search', { sessionId: '../test', enabled: true })).status, 400)
+  assert.equal((await request('tool-search?sessionId=')).status, 400)
+})
+
+test('tool loading catalog groups sources, protects internal tools and validates the whole batch', async t => {
+  const tools = [
+    { name: 'tool_search' }, { name: 'run_code' }, { name: 'read' }, { name: 'todo_write' },
+    { name: 'mcp__db__get', description: 'Query\nprivate details' },
+    { name: 'kanban_list' }, { name: 'custom', pluginName: 'Calendar' }, { name: 'other' },
+  ]
+  const host = await mount(t, [], { tools: { getAll: () => tools } })
+  await host.request('settings', { key: 'kanban', enabled: true })
+  const request = body => host.request('tool-search/tools', body)
+  const catalog = async body => (await (await request(body)).json()).items
+  const items = await catalog()
+  assert.equal(items.filter(t => !t.name.startsWith('kanban_')).length, 3)
+  assert.ok(items.some(t => t.name === 'kanban_create'))
+  assert.deepEqual(items.find(t => t.name === 'mcp__db__get'), {
+    name: 'mcp__db__get', group: 'MCP · db', description: 'Query', defaultDeferred: true, override: null,
+  })
+  assert.equal(items.find(t => t.name === 'custom').group, 'Calendar')
+  assert.equal(items.find(t => t.name === 'kanban_list').group, 'Agent Plus · 看板')
+  assert.equal(items.find(t => t.name === 'other').group, '其他工具')
+  for (const name of ['missing', 'tool_search', 'run_code', 'read', 'todo_write']) {
+    assert.equal((await request({ names: ['custom', name], deferred: true })).status, 409)
+  }
+  assert.deepEqual(await catalog(), items)
+  assert.equal((await request({ names: [], deferred: false })).status, 400)
+  assert.equal((await request({ names: ['custom'], deferred: 'yes' })).status, 400)
+  const names = ['custom', 'kanban_list']
+  const changed = await catalog({ names, deferred: true })
+  assert.equal(changed.filter(t => t.override).length, 2)
+  assert.deepEqual(await catalog({ names, deferred: null }), items)
+})
+
+test('ordinary and personal chat roots follow live overrides without changing tools mid-turn', async t => {
+  const agents = new Map()
+  const tools = [{ name: 'read_file' }, { name: 'mcp__test' }]
+  const host = await mount(t, [], { agents: { get: id => agents.get(id), list: () => agents.values() }, tools: { getAll: () => [] } })
+  async function chat(id, preset) {
+    const current = session(id, preset)
+    let root
+    const agent = { session: current, ctx: { tools: {
+      getAll: () => tools,
+      setRoot(registry) {
+        assert.equal(root, undefined)
+        root = registry
+        root.include({ getAll: () => tools, get: name => tools.find(tool => tool.name === name) })
+      },
+    } } }
+    agents.set(id, agent)
+    await host.activate(agent)
+    return { current, names: () => root.getAll(agent).map(entry => entry.name) }
+  }
+  const a = await chat('ordinary', 'standard')
+  const b = await chat('personal', personalPreset)
+  const all = ['read_file', 'mcp__test']
+  const deferred = ['read_file', 'tool_search']
+  assert.deepEqual(a.names(), all)
+  assert.deepEqual(b.names(), all)
+  await host.emitSession(a.current, 'turn/start')
+  await host.request('settings', { key: 'toolSearchEnabled', enabled: true })
+  assert.deepEqual(a.names(), all)
+  assert.deepEqual(b.names(), deferred)
+  await host.emitSession(a.current, 'turn/end')
+  assert.deepEqual(a.names(), deferred)
+  const response = await host.request('tool-search', { sessionId: 'personal', enabled: false })
+  assert.equal((await response.json()).supported, true)
+  assert.deepEqual(a.names(), deferred)
+  assert.deepEqual(b.names(), all)
+  await host.request('tool-search', { sessionId: 'personal', enabled: null })
+  assert.deepEqual(b.names(), deferred)
+  await host.emitSession(a.current, 'turn/start')
+  await host.request('tool-search/tools', { names: ['mcp__test'], deferred: false })
+  await host.request('tool-search/tools', { names: ['read_file'], deferred: true })
+  assert.deepEqual(a.names(), deferred)
+  assert.deepEqual(b.names(), ['mcp__test', 'tool_search'])
+  await host.emitSession(a.current, 'turn/end')
+  assert.deepEqual(a.names(), b.names())
+  await host.request('tool-search/tools', { names: all, deferred: null })
+  assert.deepEqual(b.names(), deferred)
+})
+
+test('ordinary DSH chat discovers and sends only to live writable Lark bindings', async t => {
+  const chat = session('ordinary-lark', 'chat', '', '/project')
+  const source = { kind: 'user' }
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+    { type: 'user/message', data: { source } },
+    ...['runtime-context', 'skill-catalog', 'time-context'].map(kind => ({ type: 'user/message', data: { source: { kind } } })),
+  ]
+  chat.snapshotEvents = () => events
+  const direct = 'lark:bot|private'
+  const group = 'lark:bot|team'
+  const bindings = [{ chat: direct, writable: true }, { chat: direct, writable: true },
+    { chat: 'qq:bot|other', writable: true }, { chat: 'lark:bot|readonly', writable: false }]
+  const rule = { bot: '*', writable: true }
+  const calls = []
+  const workspace = { path: '/project', sessionIds: [chat.id] }
+  const agent = { session: chat }
+  const im = {
+    sessions: {},
+    status: () => ({ bots: [{ id: 'lark:bot', platform: 'lark' }, { id: 'qq:bot', platform: 'qq' }], sessions: [{ bindings }] }),
+    chat(key) {
+      const [bot, id] = key.split('|')
+      return { key, bot, source: 'source', ref: { id, type: key === group ? 'group' : 'direct' } }
+    },
+    sources: { get: () => rule },
+    async send(destination, body, options) { calls.push({ destination, body, options }); return { status: 'confirmed' } },
+  }
+  const registry = { list: () => [workspace], archivedSessionIds: [] }
+  const host = await mount(t, [chat], { im, sessions: new Map([[chat.id, chat]]), agents: new Map([[chat.id, agent]]), workspaceRegistry: registry })
+  const available = () => host.toolAvailable('agent_im_send', agent)
+  const list = () => host.runTool(chat, 'agent_im_targets', {})
+  const send = (destination, current = chat) => host.runTool(current, 'agent_im_send', { destination, text: 'test' }, 'send')
+  assert.ok(available())
+  assert.ok(host.toolAvailable('agent_im_targets', agent))
+  assert.deepEqual(await list(), { destinations: [direct], chatTypes: { [direct]: 'direct' } })
+  assert.deepEqual(await send(), { status: 'sent', destination: direct })
+  assert.equal(calls[0].body, 'test')
+  assert.match(calls[0].options.operationId, /^agent-im-[a-f0-9]{64}$/)
+  for (const target of ['qq:bot|other', 'lark:bot|readonly', 'lark:bot|unknown']) {
+    assert.equal((await send(target)).status, 'failed')
+  }
+  bindings.push({ chat: group, writable: true })
+  assert.equal((await list()).chatTypes[group], 'group')
+  assert.equal((await send()).status, 'failed')
+  bindings.splice(0, 2)
+  assert.equal((await send(direct)).status, 'failed')
+  assert.equal((await send()).status, 'failed', 'a sole group is never an implicit recipient')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await send(group), { status: 'sent', destination: group })
+  rule.writable = false
+  assert.equal(available(), false)
+  assert.equal((await send(group)).status, 'failed')
+  rule.writable = true
+  for (const kind of ['schedule', 'im', 'agent-message', 'retry']) {
+    source.kind = kind
+    assert.equal((await send(group)).status, 'failed')
+  }
+  source.kind = 'user'
+  source.rpcId = 'kanban-test'
+  assert.equal((await send(group)).status, 'failed')
+  delete source.rpcId
+  assert.equal((await send(group, { ...chat })).status, 'failed')
+  chat.header.origin = 'subagent'
+  assert.equal(available(), false)
+  assert.equal((await send(group)).status, 'failed')
+  delete chat.header.origin
+  im.sessions.of = () => ({ sessionId: chat.id })
+  assert.equal(available(), false)
+  delete im.sessions.of
+  agent.model = { current: () => ({ provider: 'agent-plus-agents', model: 'missing' }) }
+  assert.equal(available(), false)
+  delete agent.model
+  registry.archivedSessionIds.push(chat.id)
+  assert.equal(available(), false)
+  assert.equal((await send(group)).status, 'failed')
+  assert.equal(calls.length, 2)
 })
 
 test('managed agents reuse their fixed sessions and keep approved memory and scheduled tasks scoped', async t => {
@@ -1051,7 +1281,11 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 16)
+  assert.equal(Object.keys(initial.values).length, 24)
+  assert.equal(initial.values.cleanupWorkspaceMemory, true)
+  await toggle('cleanupWorkspaceMemory', false)
+  assert.equal(featureSettings(host.dir, {}).enabled('cleanupWorkspaceMemory'), false)
+  await toggle('cleanupWorkspaceMemory', true)
   assert.equal(initial.cacheOptions.previewThreshold, 6000)
   for (const key of ['cacheWebPreview', 'cacheTextPreview']) {
     assert.equal(Object.hasOwn(initial.values, key), false)
@@ -1061,17 +1295,29 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
   await toggle('cacheContentPreview', true)
   assert.equal(featureSettings(host.dir, {}).enabled('cacheContentPreview'), true)
   await toggle('cacheContentPreview', false)
-  for (const [key, value] of Object.entries({ previewThreshold: 12000, previewTokens: 8192 })) {
-    assert.equal((await host.request('settings', { key, value })).status, 200)
-    assert.equal(featureSettings(host.dir, {}).option(key), value)
-    assert.equal((await host.request('settings', { key, value: -1 })).status, 400)
-  }
   assert.equal(initial.values.cacheScheduledOffload, false)
   await toggle('cacheScheduledOffload', true)
   assert.equal(featureSettings(host.dir, {}).enabled('cacheScheduledOffload'), true)
   await toggle('cacheScheduledOffload', false)
   const cache = async () => (await host.request('prompt-cache')).json()
   assert.equal(initial.values.promptCacheEnabled, false)
+  for (const key of ['cacheStablePrefix', 'cacheDiagnostics', 'cacheBySession', 'cacheHistory']) assert.equal(initial.values[key], true)
+  assert.equal(Object.hasOwn(initial.values, 'cacheShowCosts'), false)
+  assert.equal(Object.hasOwn(initial.cacheOptions, 'dailyBudget'), false)
+  assert.equal((await host.request('settings', { key: 'cacheShowCosts', enabled: true })).status, 400)
+  assert.equal((await host.request('settings', { key: 'dailyBudget', value: 0.25 })).status, 400)
+  assert.equal(initial.values.cacheObserve, false)
+  for (const [key, value] of Object.entries({ previewThreshold: 12000, previewTokens: 8192, historyDays: 90, compressionTokens: 64000, idleMs: 60000 })) {
+    assert.equal((await host.request('settings', { key, value })).status, 200)
+    assert.equal(featureSettings(host.dir, {}).option(key), value)
+    assert.equal((await host.request('settings', { key, value: -1 })).status, 400)
+  }
+  for (const key of ['promptCacheAutoCompact', 'promptCacheAutoRenew']) {
+    assert.equal(initial.values[key], false)
+    await toggle(key, true)
+    assert.equal(featureSettings(host.dir, {}).enabled(key), true)
+    await toggle(key, false)
+  }
   assert.equal((await cache()).mode, 'off')
   await toggle('promptCacheEnabled', true)
   assert.equal((await cache()).mode, 'monitor')
