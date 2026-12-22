@@ -54,6 +54,32 @@ test('operation IDs replay the original result and reject different input', asyn
   assert.equal((await host.request()).body.tasks.length, 1)
 })
 
+test('operation receipts expire and deleted task payloads are scrubbed', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const host = await enabled(t)
+  const operationId = op()
+  const input = { action: 'create', operationId, title: 'private', body: 'private body' }
+  const first = await host.request(input)
+  assert.deepEqual((await host.request(input)).body, first.body)
+  const id = first.body.task.id
+  const commentId = op()
+  await host.request({ action: 'comment', operationId: commentId, id, body: 'private comment' })
+  await host.request({ action: 'delete', operationId: op(), id, revision: 2 })
+  const receipts = host.storage.data.get('operations')
+  assert.deepEqual(receipts.get(operationId).result, { deleted: id })
+  assert.deepEqual(receipts.get(commentId).result, { deleted: id })
+  assert.deepEqual((await host.request(input)).body, { deleted: id })
+  assert.equal((await host.request()).body.tasks.length, 0)
+  for (const status of ['pending', 'conflict']) receipts.set(status, { id: status, status, digest: status, result: null, at: now - 8 * 86400000 })
+  now += 8 * 86400000
+  await host.request()
+  assert.ok(!receipts.has(operationId))
+  assert.ok(!receipts.has(commentId))
+  assert.equal(receipts.get('pending').status, 'pending')
+  assert.equal(receipts.get('conflict').status, 'conflict')
+})
+
 test('deleting a task removes its card and dependency links without deleting its children', async t => {
   const host = await enabled(t)
   const parent = await create(host, { title: 'parent' })
@@ -268,7 +294,7 @@ test('ordinary DSH chats plan tasks, with the default agent pinned to their own 
   assert.match((await call('create', { ...request, assignee: 'default:local', agentId: agentA }, 'fake')).error, /Invalid arguments/)
   const fromManaged = await host.call('kanban_create', managed, request)
   assert.equal(fromManaged.task.assigneeId, 'default:local')
-  for (const name of ['kanban_complete', 'kanban_block', 'kanban_request_review']) {
+  for (const name of ['kanban_complete', 'kanban_block']) {
     const tool = host.tools.get(name)
     assert.equal(tool.when({ agent: { session: chat } }), false)
     assert.match((await tool.execute({ id: task.id, summary: 'fake' }, { agent: { session: chat } })), /unavailable/)
@@ -305,7 +331,10 @@ test('DSH scoped registries expose only planning tools to ordinary sessions and 
     include(registry) { source = registry; return () => { source = undefined } },
   })
   assert.deepEqual(source.getAll(), [])
-  const names = ['kanban_list', 'kanban_show', 'kanban_create', 'kanban_comment', 'kanban_link']
+  const names = ['kanban_list', 'kanban_show', 'kanban_create', 'kanban_comment', 'kanban_link', 'kanban_request_review',
+    'kanban_create_board', 'kanban_rename_board', 'kanban_archive_board', 'kanban_delete_board', 'kanban_delete',
+    'kanban_update', 'kanban_unlink', 'kanban_stop', 'kanban_retry', 'kanban_transition', 'kanban_execution_sessions',
+    'kanban_retry_cleanup', 'kanban_download']
   assert.deepEqual(source.getAll(scope).map(tool => tool.name), names)
   for (const name of names) assert.equal(source.get(name, scope).name, name)
   assert.equal(source.get('kanban_complete', scope), undefined)

@@ -128,3 +128,18 @@ export async function mount(t, { storage = memoryStorage(), agents = agentPlus()
   }
   return { ctx, tools, scan: kanban.scan, toggle, request, route, call, storage, agents, profile, warnings, unmount }
 }
+
+// A native IM host with real binding and source checks, but no network transport.
+export function boardIm(keys, send = async () => ({ status: 'confirmed' })) {
+  const bindings = keys.map(chat => ({ chat, writable: true }))
+  return {
+    send, bindings,
+    status: () => ({ bots: [...new Set(keys.map(key => key.split('|')[0]))].map(id => ({ id, platform: 'lark' })),
+      sessions: [{ bindings }] }),
+    sources: { get: () => ({ bot: '*', writable: true }) },
+    chat(key) {
+      const [bot, id] = key.split('|')
+      return { key, bot, source: 'test', ref: { id, type: id === 'team' ? 'group' : 'direct' } }
+    },
+  }
+}

@@ -12,7 +12,7 @@
         kanbanRunTimeoutSeconds: 3600
         kanbanStopTimeoutSeconds: 30
         kanbanFailureLimit: 2
-        kanbanPromptMaxChars: 32000
+        kanbanPromptMaxChars: 64000
     - id: preset-dsh-personal-chat
       name: '@deepseek-ai/dsh-agent-preset'
       config:

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { agentA, agentB, agentPlus, mount, session } from './harness.js'
+import { boardIm, agentA, agentB, agentPlus, mount, session } from './harness.js'
 import { freezePrompt } from '../../lib/kanban/prompt.js'
 
 async function until(fn) {
@@ -146,6 +146,18 @@ test('reusing a managed conversation serializes runs and stopping preserves the 
   await h.scan()
   assert.equal(h.deliveries.length, 0)
   agent.end()
+  const tree = Promise.withResolvers()
+  let treeBusy = true, treeWaits = 0
+  h.services.subagents = { waitForTreeWork: () => treeBusy ? (treeWaits++, tree.promise) : false }
+  await h.scan()
+  await until(() => treeWaits > 0)
+  for (let i = 0; i < 3; i++) await h.scan()
+  assert.equal(treeWaits, 1)
+  assert.equal(h.deliveries.length, 0)
+  assert.equal((await h.detail(first)).runs.length, 0)
+  assert.equal((await h.detail(first)).comments.length, 0)
+  treeBusy = false
+  tree.resolve(true)
   await h.scan()
   await h.running(first)
   assert.equal(h.current(first).sessionId, sessionId)
@@ -171,8 +183,31 @@ test('reusing a managed conversation serializes runs and stopping preserves the 
   assert.equal(h.live.get(sessionId), agent)
 })
 
-test('a prompt-created task chain resolves the first new conversation and reuses it in sequence', async t => {
-  const h = await setup(t, { kanbanMaxRunsPerAgent: 3 })
+test('a delayed idle tree check allows dispatch without repeatedly checking the same candidate', async t => {
+  const h = await setup(t)
+  const sessionId = 'session-a'
+  const ws = { id: 'w', path: '/project', sessionIds: [sessionId] }
+  h.registry.get = id => id === ws.id ? ws : undefined
+  h.registry.list = () => [ws]
+  h.openSession(sessionId, { cwd: ws.path })
+  h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  let checks = 0
+  h.services.subagents = { async waitForTreeWork() {
+    checks++
+    await delay(5)
+    return false
+  } }
+  const { task } = await h.write('create', { title: 'Delayed idle tree', assigneeId: agentA,
+    workspaceId: ws.id, executionSessionId: sessionId })
+  await h.auto(true)
+  await h.running(task.id)
+  assert.equal(h.deliveries.length, 1)
+  assert.equal(h.deliveries[0].sessionId, sessionId)
+  assert.ok(checks <= 4, 'unexpected tree checks: ' + checks)
+  assert.equal((await h.detail(task.id)).runs.length, 1)
+})
+
+function registerExecutionSessions(h) {
   const ws = { id: 'w', path: '/project', sessionIds: ['session-a'] }
   h.registry.get = id => id === ws.id ? ws : undefined
   h.registry.list = () => [ws]
@@ -185,6 +220,12 @@ test('a prompt-created task chain resolves the first new conversation and reuses
     return result
   }
   h.services.sessionController.resolveAgent = async id => ({ agent: h.live.get(id) })
+  return { ws, opened }
+}
+
+test('a prompt-created task chain resolves the first new conversation and reuses it in sequence', async t => {
+  const h = await setup(t, { kanbanMaxRunsPerAgent: 3 })
+  const { ws, opened } = registerExecutionSessions(h)
   const planner = session('session-a')
   const first = (await h.call('kanban_create', planner, { title: 'Plan', assignee: agentA, workspaceId: ws.id }, 'plan')).task.id
   const next = async (title, source) => (await h.call('kanban_create', planner, {
@@ -219,6 +260,78 @@ test('a prompt-created task chain resolves the first new conversation and reuses
   assert.deepEqual(opened, [sessionId])
   assert.deepEqual(h.registry.archivedSessionIds, [])
 })
+
+test('consecutive failures and manual recovery keep one session and three independent runs', async t => {
+  const h = await setup(t)
+  const { opened } = registerExecutionSessions(h)
+  const id = await h.create('Retry after provider error')
+  await h.auto(true)
+  const first = await h.running(id)
+  first.end('error')
+  await until(() => h.task(id).status === 'ready')
+  await h.scan()
+  const second = await h.running(id)
+  second.end('error')
+  await until(() => h.task(id).status === 'blocked' && !h.task(id).currentRunId)
+  await h.write('transition', { id, revision: h.task(id).revision, to: 'ready' })
+  await h.scan()
+  const third = await h.running(id)
+  assert.equal((await h.call('kanban_complete', third.session, { id, summary: 'recovered' })).task.status, 'done')
+  third.end()
+  await until(() => !h.task(id).currentRunId)
+  const { runs } = await h.detail(id)
+  assert.deepEqual(opened, [first.session.id])
+  assert.deepEqual(runs.map(run => run.status), ['failed', 'failed', 'completed'])
+  assert.deepEqual(runs.map(run => run.firstTurn), [1, 2, 3])
+  assert.equal(new Set(runs.map(run => run.requestId)).size, 3)
+})
+
+test('agent tools persist the fresh session preference and reject conflicting bindings', async t => {
+  const h = await setup(t)
+  registerExecutionSessions(h)
+  const planner = session('session-a')
+  const { task } = await h.call('kanban_create', planner, { title: 'Fresh', assignee: agentA, freshSession: true }, 'fresh')
+  assert.equal(task.freshSession, true)
+  const conflict = await h.write('update', { id: task.id, revision: task.revision, executionSessionId: planner.id })
+  assert.match(conflict.error, /每次新建会话/)
+  const updated = await h.call('kanban_update', planner, { id: task.id, revision: task.revision, freshSession: false }, 'auto')
+  assert.equal(updated.task.freshSession, false)
+})
+
+for (const mode of ['auto', 'fresh', 'archived', 'deleted', 'reassigned', 'workspace']) {
+  test('unblocking a task chooses the correct session: ' + mode, async t => {
+    const h = await setup(t)
+    const { ws, opened } = registerExecutionSessions(h)
+    const id = await h.create('Resume')
+    await h.auto(true)
+    const first = await h.running(id)
+    await h.call('kanban_block', first.session, { id, reason: 'waiting' })
+    first.end()
+    await until(() => !h.task(id).currentRunId)
+    if (mode === 'archived') await h.registry.archiveSession(first.session.id, { stopActivity: true })
+    if (mode === 'deleted') ws.sessionIds = ws.sessionIds.filter(value => value !== first.session.id)
+    if (mode === 'workspace') {
+      const other = { id: 'other', path: '/other', sessionIds: [] }
+      h.registry.list = () => [ws, other]
+      h.registry.get = key => h.registry.list().find(item => item.id === key)
+      const result = await h.write('update', { id, revision: h.task(id).revision, workspaceId: other.id })
+      assert.equal(result.task.workspaceId, other.id)
+    }
+    if (mode === 'fresh' || mode === 'reassigned') {
+      const patch = mode === 'fresh' ? { freshSession: true } : { assigneeId: agentB }
+      const result = await h.write('update', { id, revision: h.task(id).revision, ...patch })
+      assert.equal(result.error, undefined)
+    }
+    await h.write('transition', { id, revision: h.task(id).revision, to: 'ready' })
+    await h.scan()
+    const second = await h.running(id)
+    assert.equal(second.session.id === first.session.id, mode === 'auto')
+    assert.equal(opened.length, mode === 'auto' ? 1 : 2)
+    assert.equal((await h.call('kanban_complete', second.session, { id, summary: 'done' })).task.status, 'done')
+    second.end()
+    await until(() => !h.task(id).currentRunId)
+  })
+}
 
 test('a manually completed source with no execution session blocks the continuation', async t => {
   const h = await setup(t)
@@ -340,15 +453,28 @@ test('review stays bound to the run, waits for the tree and releases archived de
 })
 
 test('incomplete and failed attempts count once, keep distinct snapshots and stop at the limit', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   const h = await setup(t)
+  registerExecutionSessions(h)
   const id = await h.create('work')
   await h.auto(true)
   const a = await h.running(id)
+  a.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Previously completed analysis ' + 'x'.repeat(5000) }] } } })
   a.end()
   await until(() => h.task(id).status === 'ready')
+  assert.equal(h.task(id).retryAt, now + 60000)
+  assert.equal(h.task(id).lastFailure.length, 2000)
+  await h.scan()
+  assert.equal(h.task(id).currentRunId, null)
+  assert.equal((await h.detail(id)).runs.length, 1)
+  now = h.task(id).retryAt
   await h.scan()
   const b = await h.running(id)
-  assert.notEqual(a, b)
+  assert.match(h.current(id).prompt, /Previously completed analysis/)
+  assert.equal(a.session.id, b.session.id)
+  assert.equal(h.current(id).reusedSession, true)
+  assert.equal(h.deliveries.length, 2)
   b.end('error')
   await until(() => h.task(id).status === 'blocked')
   const detail = await h.detail(id)
@@ -364,14 +490,14 @@ test('incomplete and failed attempts count once, keep distinct snapshots and sto
 test('board reports CLI limits without copying arbitrary provider messages into comments', async t => {
   const h = await setup(t, { kanbanFailureLimit: 1 })
   await h.auto(true)
-  for (const message of ['Codex 单轮工具调用已达上限（1024 次）。', 'private provider payload']) {
+  for (const message of ['Codex 单轮工具调用已达上限（1024 次）。', 'Antigravity 生成超时（1800 秒）。', 'Claude Code 原生工具响应超时（1800 秒）。', 'Codex App Server 响应超时（1800 秒）。', 'private provider payload']) {
     const id = await h.create('work')
     await h.scan()
     const agent = await h.running(id)
     agent.end('error', { message, code: 'UNKNOWN' })
     await until(() => h.task(id).status === 'blocked')
     const detail = await h.detail(id)
-    const expected = '执行未成功：' + (message.startsWith('Codex') ? message : '请打开执行会话查看错误详情。')
+    const expected = '执行未成功：' + (!message.startsWith('private') ? message : '请打开执行会话查看错误详情。')
     assert.equal(detail.task.lastFailure, expected)
     assert.equal(detail.runs[0].endReason, expected)
     assert.equal(detail.comments[0].body, expected)
@@ -476,6 +602,7 @@ test('timeout releases capacity independently of a hung tree and preserves an ea
 
 test('review return requires settlement and the next snapshot includes the feedback', async t => {
   const h = await setup(t)
+  registerExecutionSessions(h)
   const id = await h.create('review')
   await h.auto(true)
   const first = await h.running(id)
@@ -488,6 +615,8 @@ test('review return requires settlement and the next snapshot includes the feedb
   await reject()
   await h.scan()
   const second = await h.running(id)
+  assert.equal(second.session.id, first.session.id)
+  assert.notEqual(h.current(id).id, runId)
   assert.match(h.current(id).prompt, /add sources/)
   await h.call('kanban_request_review', second.session, { id, summary: 'second' })
   assert.match((await h.write('transition', { id, revision: h.task(id).revision, to: 'done', runId })).error, /变化/)
@@ -828,10 +957,10 @@ test('worktree failure never falls back to the original checkout', async t => {
 test('notifications are opt-in, post-commit and idempotent, and addresses are not exposed to models', async t => {
   const h = await setup(t)
   const sent = []
-  h.services.im = { async send(chat, body, options) {
+  h.services.im = boardIm(['bot|creator'], async (chat, body, options) => {
     sent.push({ chat, body, options })
     return { status: 'confirmed' }
-  } }
+  })
   const { task: { id } } = await h.write('create', { title: 'notify', notify: 'bot|creator', assigneeId: agentA })
   const block = { action: 'transition', id, operationId: randomUUID(), revision: 1, to: 'blocked', reason: 'missing' }
   await h.request(block)
@@ -1674,4 +1803,90 @@ test('archived boards pause dispatch, restore resumes it and an active run preve
   const { deleteToken } = (await h.request({ action: 'snapshot', boardId })).body
   assert.match((await h.write('deleteBoard', { boardId, revision: 3, confirmName: 'Paused', deleteToken })).error, /正在运行/)
   assert.equal(h.task(task.id).status, 'running')
+})
+
+test('a protected final run must request review and can only control its own execution', async t => {
+  const h = await setup(t)
+  const chat = session('planner')
+  h.sessions.set(chat.id, chat)
+  const { task: { id } } = await h.call('kanban_create', chat, { title: 'Final', assignee: agentA, requireHumanReview: true })
+  const other = await h.create('Other', agentB)
+  await h.auto(true)
+  const a = await h.running(id)
+  await h.running(other)
+  assert.match(h.current(id).prompt, /必须使用 kanban_request_review/)
+  assert.deepEqual(await h.call('kanban_create_board', a.session, { name: 'No' }), { unavailable: true })
+  assert.match((await h.call('kanban_complete', a.session, { id, summary: 'bypass' })).error, /人工审核/)
+  assert.ok((await h.call('kanban_request_review', chat, { id, revision: h.task(id).revision, summary: 'fake' })).error)
+  assert.ok((await h.call('kanban_delete', chat, { id, revision: h.task(id).revision })).error)
+  for (const name of ['kanban_stop', 'kanban_retry']) {
+    const denied = await h.call(name, a.session, { id: other, runId: h.current(other).id, revision: h.task(other).revision })
+    assert.match(denied.error, /unavailable/)
+  }
+  const runId = h.current(other).id
+  assert.ok((await h.call('kanban_stop', chat, { id: other, runId })).task)
+  await until(() => !h.task(other).currentRunId)
+  assert.equal(h.task(other).status, 'blocked')
+  assert.equal((await h.call('kanban_request_review', a.session, { id, summary: 'result' })).task.status, 'review')
+  a.end()
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).status, 'review')
+})
+
+test('active retry waits for stop settlement and rejects stale run IDs', async t => {
+  const h = await setup(t)
+  const chat = session('planner')
+  h.sessions.set(chat.id, chat)
+  const id = await h.create('Retry')
+  await h.auto(true)
+  await h.running(id)
+  const args = { id, runId: h.current(id).id, revision: h.task(id).revision }
+  assert.ok((await h.call('kanban_retry', chat, args)).task)
+  await until(() => h.task(id).currentRunId !== args.runId)
+  await h.scan()
+  const next = await h.running(id)
+  assert.notEqual(h.current(id).id, args.runId)
+  assert.ok((await h.call('kanban_stop', chat, { id, runId: args.runId })).error)
+  assert.ok((await h.call('kanban_stop', next.session, { id, runId: h.current(id).id })).task)
+  await until(() => !h.task(id).currentRunId)
+  assert.equal(h.task(id).status, 'blocked')
+})
+
+test('ordinary chat builds a three-agent fan-in and only human approval releases its final result', async t => {
+  const h = await setup(t)
+  const chat = session('planner')
+  h.sessions.set(chat.id, chat)
+  const agentC = randomUUID()
+  h.agents.agents.set(agentC, { id: agentC, name: 'C', enabled: true, workspaceId: 'w' })
+  const { board: { id: boardId } } = await h.call('kanban_create_board', chat, { name: 'Acceptance' })
+  const create = async (title, assignee, extra = {}) => {
+    const result = await h.call('kanban_create', chat, { boardId, title, assignee, ...extra }, title)
+    assert.ok(result.task, result.error)
+    return result.task.id
+  }
+  const parents = await Promise.all([agentA, agentB, agentC].map((agent, index) => create('Branch ' + index, agent)))
+  const id = await create('Final', agentA, { parents, requireHumanReview: true })
+  await h.auto(true)
+  const actors = await Promise.all(parents.map(h.running))
+  assert.equal(h.deliveries.length, 3)
+  for (const [index, parent] of parents.entries()) {
+    assert.equal(h.task(id).status, 'todo')
+    const result = await h.call('kanban_complete', actors[index].session, { id: parent, summary: 'Evidence ' + index })
+    assert.equal(result.task.status, 'done')
+    actors[index].end()
+    await until(() => !h.task(parent).currentRunId)
+    await h.scan()
+  }
+  const final = await h.running(id)
+  for (const index of parents.keys()) assert.ok(h.current(id).prompt.includes('Evidence ' + index))
+  const runId = h.current(id).id
+  const submitted = await h.call('kanban_request_review', final.session, { id, summary: 'Report' })
+  assert.equal(submitted.task.status, 'review')
+  final.end()
+  await until(() => !h.task(id).currentRunId)
+  await h.scan()
+  assert.equal(h.task(id).status, 'review')
+  assert.equal(h.deliveries.length, 4)
+  const approved = await h.write('transition', { boardId, id, revision: h.task(id).revision, to: 'done', runId })
+  assert.equal(approved.task.summary, 'Report')
 })

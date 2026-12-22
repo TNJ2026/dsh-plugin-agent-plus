@@ -3,11 +3,15 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import * as React from 'react'
-import { agentB, mount } from './harness.js'
+import { boardIm, agentB, mount, session } from './harness.js'
 
 test('settings reveal the board, and the board creates, completes and comments through the host route', async t => {
   const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id, sessionIds: id === 'one' ? ['session-b'] : [] }))
+  const chat = session('planner')
   const host = await mount(t, { services: {
+    im: boardIm(['bot|chat', 'bot|team']),
+    imConnector: { list: () => [{ satoriId: 'bot', label: 'LarkDot' }] },
+    sessions: new Map([[chat.id, chat]]),
     workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
     sessionController: { create() {}, resolveAgent() {}, list: async () => ({ items: [{ sessionId: 'session-b', cwd: '/one', projections: { values: { title: 'Existing B chat' } } }] }) },
   } })
@@ -62,8 +66,15 @@ test('settings reveal the board, and the board creates, completes and comments t
   assert.ok(registrations.has('main:agent-plus-kanban'))
   assert.ok(registrations.has('sidebar.panellist:agent-plus-kanban'))
 
+  let boardRefresh
+  const interval = globalThis.setInterval
+  const intervalMock = t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 10000) boardRefresh = fn
+    return interval(fn, ms, ...args)
+  })
   await React.act(async () => root.render(React.createElement(registrations.get('main:agent-plus-kanban'))))
   await settle()
+  intervalMock.mock.restore()
   const button = text => [...window.document.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') ?? node.textContent) === text)
   const type = async (selector, value) => {
     const node = window.document.querySelector(selector)
@@ -79,6 +90,22 @@ test('settings reveal the board, and the board creates, completes and comments t
   assert.ok(button('创建').disabled)
   await type('form [aria-label=标题]', 'Discard me')
   const taskDialog = dialog()
+  const environment = taskDialog.querySelector('#kb-worktree-hint').closest('details')
+  const address = taskDialog.querySelector('[aria-label="通知目标"]')
+  const notifications = address.closest('details')
+  assert.match(environment.querySelector('summary').textContent, /执行环境.*所选工作区/)
+  assert.match(environment.textContent, /任务仍可在所选工作区中执行/)
+  assert.ok(environment.querySelector('input[type=checkbox]').disabled)
+  assert.match(notifications.querySelector('summary').textContent, /消息通知.*不通知/)
+  assert.doesNotMatch(notifications.textContent, /工作树/)
+  await React.act(async () => notifications.querySelector('summary').click())
+  assert.ok(notifications.open && !environment.open)
+  assert.ok(!address.disabled)
+  assert.equal(address.tagName, 'SELECT')
+  assert.deepEqual([...address.options].map(row => row.textContent), ['不通知', 'Lark · LarkDot 私聊', 'Lark · LarkDot 群聊'])
+  const targetId = address.options[1].value
+  await type('form [aria-label="通知目标"]', targetId)
+  assert.match(notifications.querySelector('summary').textContent, /LarkDot 私聊/)
   const picker = taskDialog.querySelector('input[type=file]')
   await React.act(async () => picker.dispatchEvent(new window.Event('cancel', { bubbles: true })))
   assert.ok(dialog() === taskDialog, 'canceling the file picker keeps the task dialog open')
@@ -102,9 +129,10 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('form [aria-label=负责智能体]', agentB)
   assert.ok(button('创建').disabled)
   await type('form [aria-label=执行工作区]', 'default:one')
-  assert.equal(dialog().querySelector('[aria-label=执行会话]').value, 'new')
+  assert.equal(dialog().querySelector('[aria-label=执行会话]').value, 'auto')
   await type('form [aria-label=执行会话]', 'existing')
   await settle()
+  assert.match(dialog().querySelector('#kb-worktree-hint').textContent, /沿用原会话/)
   assert.ok(button('创建').disabled)
   await type('form [aria-label=选择已有会话]', 'session-b')
   await React.act(async () => button('创建').click())
@@ -119,12 +147,40 @@ test('settings reveal the board, and the board creates, completes and comments t
   await React.act(async () => button('保存').click())
   await settle()
   assert.equal((await host.request()).body.tasks[0].executionSessionId, null)
+  assert.equal((await host.request()).body.tasks[0].freshSession, true)
+  assert.equal(window.document.querySelector('[aria-label=执行会话]').value, 'new')
   await type('[aria-label=执行会话]', 'existing')
   await settle()
   await type('[aria-label=选择已有会话]', 'session-b')
   await React.act(async () => button('保存').click())
   await settle()
   assert.equal((await host.request()).body.tasks[0].executionSessionId, 'session-b')
+  const external = (await host.request()).body.tasks[0]
+  await type('[aria-label=标题]', 'Stale draft')
+  await host.request({ action: 'update', operationId: crypto.randomUUID(), id: external.id, revision: external.revision, body: 'Updated elsewhere' })
+  await React.act(async () => { boardRefresh() })
+  await settle()
+  assert.match(window.document.querySelector('.kb-detail small').textContent, new RegExp('修订 ' + (external.revision + 1)))
+  assert.equal(window.document.querySelector('[aria-label=标题]').value, 'Stale draft')
+  await React.act(async () => button('保存').click())
+  await settle()
+  assert.equal((await host.request()).body.tasks[0].body, 'Updated elsewhere')
+  assert.match(window.document.querySelector('.kb-detail').textContent, /Updated elsewhere/)
+  assert.ok(window.document.querySelector('.kb-detail [role=alert]'))
+  await React.act(async () => button('使用当前任务内容').click())
+  assert.equal(window.document.querySelector('[aria-label=正文]').value, 'Updated elsewhere')
+  const ready = await host.request({ action: 'transition', operationId: crypto.randomUUID(), id: external.id, revision: external.revision + 1, to: 'ready' })
+  assert.equal(ready.status, 200)
+  await React.act(async () => { boardRefresh() })
+  await settle()
+  assert.match(window.document.querySelector('.kb-detail small').textContent, /就绪/)
+  assert.ok(button('移回待办'))
+  assert.equal(button('推进为就绪'), undefined)
+  const todo = await host.request({ action: 'transition', operationId: crypto.randomUUID(), id: external.id, revision: ready.body.task.revision, to: 'todo' })
+  assert.equal(todo.status, 200)
+  await React.act(async () => { boardRefresh() })
+  await settle()
+  assert.ok(button('推进为就绪'))
   await React.act(async () => button('关闭').click())
   const card = window.document.querySelector('.kb-card')
   assert.match(card.textContent, /Write report.*B/)
@@ -194,7 +250,7 @@ test('settings reveal the board, and the board creates, completes and comments t
   assert.equal(window.getComputedStyle(panel).overflow, 'hidden')
   assert.equal(window.getComputedStyle(body).overflow, 'auto')
   const detail = panel.textContent
-  assert.match(detail, /完成 · 修订 9/)
+  assert.match(detail, /完成 · 修订 12/)
   assert.match(detail, /Report sent/)
   assert.match(detail, /Thanks/)
   await React.act(async () => button('评论').click())
@@ -287,7 +343,21 @@ test('settings reveal the board, and the board creates, completes and comments t
     await settle()
   }
   await clickBoardAction('管理看板')
+  await type('dialog [aria-label=默认通知目标]', targetId)
+  await clickBoardAction('保存通知设置')
+  await clickBoardAction('新建任务')
+  const inherited = dialog().querySelector('[aria-label=通知目标]')
+  assert.match(inherited.selectedOptions[0].textContent, /跟随看板.*LarkDot 私聊/)
+  await type('dialog [aria-label=通知目标]', '')
+  assert.equal(inherited.selectedOptions[0].textContent, '不通知')
+  await React.act(async () => dialog().dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  await clickBoardAction('管理看板')
   await type('dialog [aria-label=看板名称]', 'Updated')
+  const externalBoard = (await host.request({ action: 'snapshot', boardId: researchBoardId })).body.boards.find(item => item.id === researchBoardId)
+  await host.request({ action: 'renameBoard', boardId: researchBoardId, operationId: crypto.randomUUID(), revision: externalBoard.revision, name: 'External name' })
+  await clickBoardAction('重命名')
+  assert.match(window.document.querySelector('dialog [role=alert]').textContent, /看板已变化/)
+  assert.equal(window.document.querySelector('dialog [aria-label=看板名称]').value, 'Updated')
   await clickBoardAction('重命名')
   assert.equal(board.selectedOptions[0].textContent, 'Updated')
   await clickBoardAction('管理看板')
@@ -295,7 +365,16 @@ test('settings reveal the board, and the board creates, completes and comments t
   assert.ok(button('新建任务').disabled)
   assert.match(board.selectedOptions[0].textContent, /已归档/)
   await clickBoardAction('管理看板')
+  const requested = await host.call('kanban_delete', chat, { boardId: researchBoardId, id: continuation.id, revision: edited.task.revision })
+  assert.equal(requested.deleted, false)
   await clickBoardAction('恢复看板')
+  assert.match(window.document.body.textContent, /对话请求删除任务「Continue research」/)
+  await clickBoardAction('查看任务')
+  assert.ok(button('删除任务'))
+  await clickBoardAction('关闭')
+  await clickBoardAction('忽略')
+  assert.doesNotMatch(window.document.body.textContent, /对话请求删除任务/)
+  assert.equal(window.document.querySelectorAll('.kb-card').length, 2)
   assert.ok(!button('新建任务').disabled)
   await clickBoardAction('管理看板')
   await clickBoardAction('删除看板')

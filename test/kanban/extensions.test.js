@@ -4,7 +4,7 @@ import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { agentA, mount, session } from './harness.js'
+import { boardIm, agentA, mount, session } from './harness.js'
 import { prepareWorktree } from '../../lib/kanban/worktree.js'
 
 async function manual(t, services = {}) {
@@ -81,7 +81,7 @@ test('a pending attachment operation keeps the file available for recovery', asy
 
 test('an ambiguous IM receipt is recorded without another send on restart', async t => {
   let sends = 0
-  const h = await manual(t, { im: { async send() { sends++; throw new Error('lost') } } })
+  const h = await manual(t, { im: boardIm(['bot|chat'], async () => { sends++; throw new Error('lost') }) })
   const { task } = await h.write('create', { title: 'notify', notify: 'bot|chat' })
   await h.write('transition', { id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
   await setImmediate()
@@ -239,4 +239,64 @@ test('board deletion requires current confirmation and recovers atomically witho
   for (const table of ['tasks', 'links', 'comments', 'events', 'notifications']) {
     assert.ok(![...h.storage.data.get(table).values()].some(row => row.boardId === boardId))
   }
+})
+
+test('board defaults apply only to new tasks and can be overridden or disabled by chat', async t => {
+  const sent = []
+  const chat = session('planner')
+  const im = boardIm(['bot|private', 'bot|team'], async target => { sent.push(target); return { status: 'confirmed' } })
+  const h = await manual(t, { im, sessions: new Map([[chat.id, chat]]),
+    imConnector: { list: () => [{ satoriId: 'bot', label: 'LarkDot' }] } })
+  const { board } = await h.write('createBoard', { name: 'Notify' })
+  const boardId = board.id
+  const call = (title, options = {}) => h.call('kanban_create', chat, { boardId, title, ...options }, title)
+  const before = await call('before')
+  const { notificationTargets } = await h.call('kanban_list', chat, { boardId })
+  assert.deepEqual(notificationTargets.map(target => target.label), ['Lark · LarkDot 私聊', 'Lark · LarkDot 群聊'])
+  assert.doesNotMatch(JSON.stringify(notificationTargets), /bot\|/)
+  const [direct, group] = notificationTargets
+  const set = (revision, defaultNotify) => h.write('setBoardNotification', { boardId, revision, defaultNotify })
+  await set(1, direct.id)
+  assert.match((await call('invalid', { notifyTarget: 'a'.repeat(64) })).error, /未授权/)
+  const inherited = await call('inherited')
+  const none = await call('none', { notifyTarget: null })
+  const override = await call('override', { notifyTarget: group.id })
+  const otherBoard = await h.write('create', { title: 'other board' })
+  await set(2, null)
+  const after = await call('after')
+  for (const { task } of [before, inherited, none, override, otherBoard, after]) {
+    assert.ok(!Object.hasOwn(task, 'notify'))
+    await h.write('transition', { boardId: task.boardId, id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
+    await setImmediate()
+  }
+  assert.deepEqual(sent, ['bot|private', 'bot|team'])
+  im.bindings[0].writable = false
+  const denied = await h.request({ action: 'setBoardNotification', boardId, revision: 3, defaultNotify: direct.id, operationId: randomUUID() })
+  assert.equal(denied.status, 403)
+})
+
+test('managed notification choices honor grants at discovery, creation and delivery', async t => {
+  const sent = []
+  const im = boardIm(['bot|private', 'bot|team'], async key => { sent.push(key); return { status: 'confirmed' } })
+  const h = await manual(t, { im })
+  const a = session('session-a')
+  const owner = h.agents.get(agentA)
+  owner.imTargets = ['bot|private']
+  const [direct, group] = (await h.request()).body.notificationTargets
+  assert.deepEqual((await h.call('kanban_list', a, {})).notificationTargets, [direct])
+  const create = (title, target) => h.call('kanban_create', a, { title, notifyTarget: target.id }, title)
+  assert.match((await create('denied', group)).error, /未授权/)
+  const block = async ({ task }) => {
+    await h.write('transition', { id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
+    await setImmediate()
+  }
+  await block(await create('allowed', direct))
+  const revoked = await create('revoked', direct)
+  owner.imTargets = []
+  await block(revoked)
+  assert.deepEqual(sent, ['bot|private'])
+  assert.equal((await h.request({ action: 'detail', id: revoked.task.id })).body.notifications[0].status, 'failed')
+  owner.imTargets = ['bot|private']
+  owner.deny = ['agent_im_send']
+  assert.deepEqual((await h.call('kanban_list', a, {})).notificationTargets, [])
 })
