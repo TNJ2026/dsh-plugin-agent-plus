@@ -466,7 +466,7 @@ test('review sees on-demand entries and truncates inputs without splitting emoji
   const memory = 'm'.repeat(2199) + '😀尾'
   const user = 'u'.repeat(1374) + '😀尾'
   const archived = '启动端口冲突的处理方法'
-  const files = { readField: () => ({ value: user, revision: 'rev' }), readMemory: () => ({ revision: 'rev', records: [
+  const files = { readField: field => ({ value: field === 'soul' ? '简洁' : user, revision: 'rev' }), readMemory: () => ({ revision: 'rev', records: [
     { id: 'pinned', content: memory },
     { id: 'on-demand', content: archived, onDemand: true, appliesWhen: '仅 Web' },
   ] }) }
@@ -477,7 +477,7 @@ test('review sees on-demand entries and truncates inputs without splitting emoji
   runner.notify(10)
   await runner.through(10)
   const [{ existing, turns }] = runner.requests
-  assert.deepEqual(existing, { memory: memory.slice(0, -1), user: user.slice(0, -1),
+  assert.deepEqual(existing, { memory: memory.slice(0, -1), user: user.slice(0, -1), soul: '简洁',
     onDemandMemory: [{ id: 'on-demand', content: archived, appliesWhen: '仅 Web' }] })
   assert.deepEqual(turns[0], { user: turnUser.slice(0, -1), assistant: turnAssistant.slice(0, -1) })
 })
@@ -674,4 +674,52 @@ test('only a committed project removal clears its exact memory, journals and app
   }
   assert.deepEqual(approvals.list().map(p => p.workspace), [other])
   assert.deepEqual(files.read(), { memory: '已有记忆', user: '已有偏好', soul: '现有设定' })
+})
+
+test('Soul chat edits use User limits and require approval for every operation', async t => {
+  const { files, propose, approve, approvals } = await setup(t)
+  const style = change => propose({ target: 'soul', ...change })
+  const original = files.read()
+  const add = await style({ action: 'add', content: '先说结论' })
+  assert.equal(add.pending, true)
+  assert.equal(add.limit, 1375)
+  assert.deepEqual(files.read(), original)
+  assert.equal((await approve(add)).outcome, 'approved')
+  const replace = await style({ action: 'replace', old_text: '先说结论', content: '先说风险' })
+  assert.match(files.read().soul, /先说结论/)
+  assert.equal((await approvals.resolve(replace.approvalId, 'reject', new AbortController().signal)).outcome, 'rejected')
+  assert.match(files.read().soul, /先说结论/)
+  assert.equal((await style({ action: 'add', content: 'x'.repeat(1376) })).success, false)
+  const remove = await style({ action: 'remove', old_text: '先说结论' })
+  assert.match(files.read().soul, /先说结论/)
+  assert.equal((await approve(remove)).outcome, 'approved')
+  assert.deepEqual(files.read(), original)
+})
+
+test('Soul review proposes replacements and protects intervening manual edits', { timeout: 3000 }, async t => {
+  const { files, approvals, approve } = await setup(t)
+  const runner = await reviewHarness(t, turnEvents(10, { user: () => '请改为简洁风格' }), {
+    files, approvalStore: approvals,
+    output: () => [
+      { action: 'replace', target: 'soul', old_text: '现有设定', content: '简洁风格' },
+      { action: 'add', target: 'soul', content: '重点先行' },
+      { action: 'remove', target: 'soul', old_text: '现有设定' },
+    ],
+  })
+  runner.notify(1)
+  runner.notify(10)
+  await runner.through(10)
+  assert.equal(runner.requests[0].existing.soul, '现有设定')
+  assert.equal(approvals.list().length, 2)
+  const proposal = approvals.list().find(p => p.request.action === 'replace')
+  const addition = approvals.list().find(p => p.request.action === 'add')
+  assert.equal(proposal.source, 'review')
+  assert.equal(proposal.request.target, 'soul')
+  assert.equal(files.read().soul, '现有设定')
+  files.save('soul', '现有设定已修改', files.readField('soul').revision)
+  assert.equal((await approve({ approvalId: proposal.id })).status, 409)
+  assert.equal(files.read().soul, '现有设定已修改')
+  assert.equal((await approve({ approvalId: addition.id })).outcome, 'approved')
+  assert.equal(files.read().soul, '现有设定已修改\n§\n重点先行')
+  assert.equal(files.read().user, '已有偏好')
 })

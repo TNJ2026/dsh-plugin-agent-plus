@@ -102,15 +102,15 @@ Workspace entries live in `personal-context/workspaces/` under the profile. Retr
 
 ### In-chat memory proposals
 
-In a Personal Assistant session, the model can call `memory` to propose additions, replacements, or deletions in `MEMORY.md` and `USER.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
+In a Personal Assistant session, the model can call `memory` to propose additions, replacements, or deletions in `MEMORY.md`, `USER.md` and `SOUL.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
 
-**Only approved proposals change the files.** Pending proposals survive restarts. Rejecting a proposal removes it. Manual edits save immediately, and you control `SOUL.md` directly.
+**Only approved proposals change the files.** Pending proposals survive restarts. Rejecting a proposal removes it. Manual edits save immediately. For managed agents, approved Soul entries supplement the configured role when the context refreshes.
 
-The plugin separates approved entries with a line containing `§`. Tool writes are limited to 2,200 characters for `MEMORY.md` and 1,375 for `USER.md`. The plugin checks the current file at approval time and asks for confirmation again if the original entry has changed. Entry IDs, sources, and revision summaries are stored in Markdown comments.
+The plugin separates approved entries with a line containing `§`. Tool writes are limited to 2,200 characters for `MEMORY.md` and 1,375 each for `USER.md` and `SOUL.md`. The plugin checks the current file at approval time and asks for confirmation again if the original entry has changed. Entry IDs, sources, and revision summaries are stored in Markdown comments.
 
 ### Background memory review
 
-By default, the plugin reviews every 10 successfully completed Personal Assistant turns for durable facts and corrections. It checks always-loaded memory and up to 12 on-demand entries, prioritizing relevant ones to catch duplicates and corrections.
+By default, the plugin reviews every 10 successfully completed Personal Assistant turns for durable facts and corrections. It can propose additions or replacements for Soul, User and Memory. It checks the current assistant style, user preferences, always-loaded memory and up to 12 on-demand entries, prioritizing relevant ones to catch duplicates and corrections.
 
 Reviews run in session order. If reading a session fails, the next completed turn resumes the unfinished batch. After three failed model requests, the plugin logs the failure and moves on. A graceful shutdown refunds the interrupted attempt.
 

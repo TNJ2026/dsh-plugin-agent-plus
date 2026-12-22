@@ -1110,11 +1110,17 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
 
   const pinned = host.assemble(agentA, new AbortController().signal)
   agentA.session.recordSystem(pinned)
+  const style = await host.runTool(agentA.session, 'memory', { action: 'add', target: 'soul', content: 'style-only-A' })
+  assert.ok(style.pending)
+  assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /style-only-A/)
+  assert.equal((await host.request('approvals', { id: style.approvalId, decision: 'approve' })).status, 200)
+  assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /style-only-A/)
   const update = await host.propose(agentA.session, 'refresh-only-980')
   assert.equal((await host.request('approvals', { id: update.approvalId, decision: 'approve' })).status, 200)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
   await request({ action: 'refresh', id: left.id })
-  assert.match(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
+  assert.match(host.assemble(agentA, new AbortController().signal), /A角色[\s\S]*style-only-A[\s\S]*refresh-only-980/)
+  assert.doesNotMatch(host.assemble(agentB, new AbortController().signal), /style-only-A/)
   const linked = ['restore', 'manual', 'changed', 'moved'].map(id => ({ id, updatedAt: 'v1',
     active: id !== 'manual', target: { kind: 'session', sessionId: a.sessionId } }))
   taskRows.push(...linked)

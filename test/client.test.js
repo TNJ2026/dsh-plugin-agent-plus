@@ -105,7 +105,8 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   let locked = saved
   const applied = []
   let items = [{ id: 'proposal-1', source: 'review', origin: { sessionId: 'session-1', messageId: 'message-1', excerpt: '以前的原话' },
-    request: { action: 'add', target: 'memory', content: '新的经验', applies_when: '仅 Web', on_demand: true } }]
+    request: { action: 'add', target: 'memory', content: '新的经验', applies_when: '仅 Web', on_demand: true } },
+    { id: 'proposal-soul', source: 'review', before: '原风格', request: { action: 'replace', target: 'soul', content: '新风格' } }]
   const review = {
     enabled: true,
     calls: { started: 1, completed: 2, failed: 1, withUsage: 2, inputTokens: 140,
@@ -430,6 +431,7 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
     await click(toggle)
     assert.ok(row.querySelector('.pc-approval-body'))
   }
+  assert.match(mount.textContent, /替换 · Soul.*来自后台复盘.*原风格.*新风格/)
   assert.match(mount.textContent, /session-1.*message-1.*以前的原话.*仅 Web/)
   assert.match(mount.textContent, /发送消息时自动匹配召回/)
   assert.match(mount.textContent, /采纳 1\/2（50%） · 重复 2\/6（33%）/)
