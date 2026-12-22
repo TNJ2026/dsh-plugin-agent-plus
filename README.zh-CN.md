@@ -28,6 +28,8 @@
 dsh plugin --profile web add ./dsh-plugin-agent-plus-0.38.3.tgz
 ```
 
+维护者参见 [GitHub Release 打包及插件市场更新适配说明](docs/release.md)，现有 release 分支安装方式保持不变。
+
 使用 Desktop 时，在 Desktop 的插件管理中安装这份包，或使用 Desktop 随附的 DSH CLI 把包安装到 desktop profile。安装后重新打开相应的 DSH 界面。
 
 从 0.16.4 起，「个人聊天」更名为**「个人助手」**。预设 ID 仍为 `dsh-personal-chat`，已有会话和智能体无需重新绑定。升级不会更改你的默认预设。

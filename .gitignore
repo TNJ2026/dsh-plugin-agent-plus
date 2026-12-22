@@ -3,3 +3,4 @@ node_modules/
 
 /automation/runtime/
 .DS_Store
+/release-artifacts/

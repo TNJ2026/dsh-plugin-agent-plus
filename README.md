@@ -22,6 +22,8 @@ Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and
 
 Download the [v0.38.3 installation package](https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/download/v0.38.3/dsh-plugin-agent-plus-0.38.3.tgz). To build from source, follow the [automation build instructions](automation/README.md), then run `npm pack` from the plugin directory.
 
+For maintainers: [GitHub Release packaging and Plugin Market update setup](docs/release.md). The existing release branch remains supported.
+
 For the Web profile, install the local package with the DSH CLI.
 
 ```sh

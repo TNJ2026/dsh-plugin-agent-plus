@@ -7,7 +7,8 @@
   "scripts": {
     "test": "node --test",
     "assemble:automation": "node automation/assemble.mjs",
-    "prepack": "node automation/verify-package.mjs"
+    "prepack": "node automation/verify-package.mjs",
+    "pack:release": "node scripts/pack-release.mjs"
   },
   "exports": {
     ".": "./lib/index.js",
