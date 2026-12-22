@@ -18,7 +18,7 @@ const resets = new Set(['model/selection','compaction/summary'])
 const interrupts = new Set(['turn/start','user/message','agent/inbox/inserted','agent/inbox/spliced',
   'request/header','request/context','system/message','developer/message','agent-preset/selected','tool/result'])
 
-export function trace(events, sessionId, meter) {
+export function trace(events, sessionId, meter, measureCuts) {
   const header = events[0]
   if (header?.type !== 'session' || header.origin || header.delegationDepth || header.isSeeded) return
   const session = { eventAt: seq => events[seq + 1] }
@@ -61,7 +61,7 @@ export function trace(events, sessionId, meter) {
         session.seq = seq + 1
         const measured = meter.measure(session)
         const span = measured.nodes.slice(1,-1).reduce((n,x)=>n+x.tokens,0)
-        idle = { ...last, samples:reads.samples.slice(), turn, end: time, until: Infinity, span, context:measured.totalTokens }
+        idle = { ...last, cuts:measureCuts?.(session,measured,meter,sessionId,time), samples:reads.samples.slice(), turn, end: time, until: Infinity, span, context:measured.totalTokens }
         turns.push(idle)
       }
       turn = last = undefined
@@ -99,7 +99,7 @@ export function replay(sessions, now, { provisional=false }={}) {
         const input = total(t.usage)
         const rate = deepseekPrice(t.provider,t.model,at)
         if (!initial || rate?.version !== t.rate.version) return
-        rows.push({id, at, input, samples:t.samples, span:t.span, context:t.context, usage:t.usage, rate, next, completed,
+        rows.push({id, at, input, cuts:t.cuts, samples:t.samples, span:t.span, context:t.context, usage:t.usage, rate, next, completed,
           activity:Math.min(initial.activityTurns,forecast.activityTurns),
           predicted:Math.min(initial.followups,forecast.followups)})
       }})
@@ -166,9 +166,7 @@ export function evaluate(rows, threshold, {earlyToolReads=false, observeBreakEve
   return result
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const now = Date.now()
-  const root = process.argv[2] ?? join(homedir(),'.dsh/sessions')
+export async function loadSessions(root, measureCuts) {
   const files = readdirSync(root,{recursive:true}).filter(f=>f.endsWith('.jsonl.zstd'))
   const filePath = resolve(process.env.DSH_ROOT ?? '../deepseek-harness','packages/llm/token-meter/lib/index.js')
   const { TokenMeter } = await import(filePath)
@@ -181,12 +179,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     try {
       const raw = execFileSync('zstd',['-dc','--',join(root,file)],{
         encoding:'utf8',maxBuffer:128*1024*1024,stdio:['ignore','pipe','pipe']})
-      const session = trace(raw.trimEnd().split('\n').map(s=>JSON.parse(s)),String(sessions.length),meter)
+      const session = trace(raw.trimEnd().split('\n').map(s=>JSON.parse(s)),String(sessions.length),meter,measureCuts)
       if (session) sessions.push(session)
     } catch { failures++ }
   }
   await ctx.fiber.dispose()
   if (failures) throw new Error('Failed to read or meter '+failures+' session logs')
+  return {sessions,files,failures}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const now = Date.now()
+  const root = process.argv[2] ?? join(homedir(),'.dsh/sessions')
+  const {sessions,files,failures} = await loadSessions(root)
   const {rows, immature, interrupted} = replay(sessions,now)
   console.log(JSON.stringify({policy,files:files.length,failures,roots:sessions.length,
     sources:sessions.filter(s=>s.calls.length).length,requests:sessions.reduce((n,s)=>n+s.calls.length,0),

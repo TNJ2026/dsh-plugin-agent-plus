@@ -56,11 +56,11 @@ async function arm(pair, auto, repeats = defaultRepeats, history = 0) {
     for (let i=0; i<turns; i++) {
       await turn('Return only the original ' + (i%2 ? 'deployment city.' : 'project code.'), i%2 ? site : code)
     }
-    const { recent, compression, compressionBudget } = cache.report()
+    const { recent, compression } = cache.report()
     const calls = recent.filter(r => r.purpose).map(({time,purpose,reason,usage,firstTokenMs,version}) =>
       ({time,purpose,reason,usage,firstTokenMs,version}))
     console.log(JSON.stringify({pair, auto, repeats, provider, model, before, after, gap, answers, calls,
-      ...(desktop ? { outcomes: compression.rows.filter(r => r.sent), compressionBudget } : {}),
+      ...(desktop ? { outcomes: compression.rows.filter(r => r.sent) } : {}),
       ...(strategy && decision ? { decision: { early: decision.early, reason: decision.reason, followups: decision.followups, breakEven: decision.breakEven,
         historySamples: decision.historySamples, idleMs: decision.idleMs, halfLifeMinutes: decision.halfLifeMinutes } } : {})}))
     cache.stop()
