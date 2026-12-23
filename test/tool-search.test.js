@@ -222,7 +222,7 @@ test('a live session follows the profile unless overridden and keeps one policy 
 })
 
 test('old automatic locks follow global and explicit settings persist independently across reopen', async () => {
-  const tables = { settings: new Map(), sessions: new Map([['legacy', { enabled: false }]]) }
+  const tables = { settings: new Map(), policies: new Map(), sessions: new Map([['legacy', { enabled: false }]]) }
   const ctx = { profileContext: { dir: '/demo' }, storageDomain: { open: async spec => ({
     close() {}, table(name) {
       const table = tables[name]
@@ -266,4 +266,129 @@ test('a PTC root or an existing Agent root is kept with a warning', async () => 
   await taken.created()
   assert.match(taken.warnings[0][0], /已有工具注册表/)
   assert.equal(taken.catalog(taken.current), '')
+})
+
+function settingsStore() {
+  const tables = { settings: new Map(), policies: new Map(), sessions: new Map() }
+  return { profileContext: { dir: '/tool-inheritance-test' }, storageDomain: { open: async spec => ({
+    close() {}, table(name) {
+      const table = tables[name]
+      return { get: id => table.get(id), put: (id, value) => {
+        assert.match(id, /^[a-zA-Z0-9_-]+$/)
+        return table.set(id, spec.tables[name].valueSchema.parse(value))
+      }, delete: id => table.delete(id) }
+    },
+  }) } }
+}
+
+function inheritanceHarness(settings) {
+  const events = new Map()
+  const roots = new Map()
+  let section
+  const ctx = { on: (name, listener) => events.set(name, listener), systemPrompt: { section: value => { section = value } },
+    logger: { warn: (...args) => assert.fail(args.join(' ')) }, get: () => undefined }
+  const catalog = installToolSearch(ctx, session => !session.header.origin, settings, options(), session => session.preset === 'personal')
+  function child(id, header = {}, seed = [], currentHeader, visible = FIXTURES) {
+    const session = { id, header, preset: 'personal', inheritedEventCount: seed.length,
+      snapshotEvents: () => seed, readEvents: async (start, end) => seed.slice(start, end),
+      requestHeader: () => currentHeader ?? seed.findLast(event => event.type === 'request/header')?.data.header }
+    const agent = { session, ctx: { tools: { getAll: () => visible, setRoot(root) { root.include(source(visible)); roots.set(id, root) } } } }
+    return { agent, session, root: () => roots.get(id), create: () => events.get('agent/created')({ agent }),
+      emit: event => events.get('session/event')(session, event), catalog: () => section.text({ agent }),
+      names: () => names(roots.get(id).getAll(agent)), state: () => catalog.state(session) }
+  }
+  return { child }
+}
+
+test('spawn inherits the effective parent policy, while fork uses the saved policy and declarations at the cut', async () => {
+  const store = settingsStore()
+  let settings = await openToolSearchSettings(store, true)
+  const host = inheritanceHarness(settings)
+  const parent = host.child('parent')
+  await parent.create()
+  parent.emit({ type: 'turn/start' })
+  await search(parent.root(), { names: ['mcp__github__create_issue'] })
+  const header = { type: 'request/header', seq: 2, time: 1000,
+    data: { header: { tools: parent.root().getAll(parent.agent).map(({ name, description, parameters }) => ({ name, description, parameters })) } } }
+  const assistant = { type: 'assistant/message', seq: 3, data: { message: { id: 'parent-turn-one' } } }
+  const seed = [{ type: 'turn/start', seq: 0, time: 900 }, { type: 'step/start', seq: 1 }, header, assistant, { type: 'turn/end', seq: 4 }]
+  parent.emit(header)
+  parent.emit(assistant)
+  const forkCatalog = parent.catalog()
+  parent.emit({ type: 'turn/end' })
+  // The parent changes rules and loads another tool after the fork point.
+  await settings.updateRules(['mcp__calendar__evt_create'], false)
+  parent.emit({ type: 'turn/start' })
+  await search(parent.root(), { names: ['mcp__db__query'] })
+  const currentCatalog = parent.catalog()
+  assert.notEqual(currentCatalog, forkCatalog)
+
+  const spawn = host.child('spawn', { origin: 'subagent', parentSession: 'parent', delegationDepth: 1 })
+  await spawn.create()
+  assert.deepEqual(spawn.names(), ['read_file', 'mcp__calendar__evt_create', TOOL_SEARCH_NAME])
+  assert.equal(spawn.catalog(), currentCatalog)
+
+  // A later global toggle does not change a running parent's pinned policy.
+  await settings.setEnabled(false)
+  const pinnedSpawn = host.child('pinned-spawn', { origin: 'subagent', parentSession: 'parent', delegationDepth: 1 })
+  await pinnedSpawn.create()
+  assert.deepEqual(pinnedSpawn.names(), spawn.names())
+  parent.emit({ type: 'turn/end' })
+  const disabledSpawn = host.child('disabled-spawn', { origin: 'subagent', parentSession: 'parent', delegationDepth: 1 })
+  await disabledSpawn.create()
+  assert.deepEqual(disabledSpawn.names(), names(FIXTURES))
+  assert.equal(disabledSpawn.catalog(), '')
+  assert.equal((await disabledSpawn.state()).inheritedEnabled, false)
+  const nested = host.child('nested-spawn', { origin: 'subagent', parentSession: 'spawn', delegationDepth: 2 })
+  await nested.create()
+  assert.deepEqual(nested.names(), spawn.names())
+  assert.equal(nested.catalog(), currentCatalog)
+
+  const fork = host.child('fork', { origin: 'subagent', parentSession: 'parent', isSeeded: true, delegationDepth: 1 }, seed)
+  await fork.create()
+  assert.deepEqual(fork.names(), ['read_file', 'mcp__github__create_issue', TOOL_SEARCH_NAME])
+  assert.equal(fork.catalog(), forkCatalog)
+  assert.deepEqual(fork.root().get(TOOL_SEARCH_NAME, fork.agent).parameters, parent.root().search.parameters)
+  assert.equal(fork.root().get('mcp__github__create_issue', fork.agent).parameters, FIXTURES[1].parameters)
+  assert.equal((await fork.state()).inheritedEnabled, true)
+  await search(fork.root(), { names: ['mcp__slack__send_message'] })
+  assert.deepEqual(fork.names(), ['read_file', 'mcp__github__create_issue', 'mcp__slack__send_message', TOOL_SEARCH_NAME])
+  assert.equal(fork.catalog(), forkCatalog)
+  await settings.setEnabled(true)
+  assert.ok(!parent.names().includes('mcp__slack__send_message'))
+  await settings.setEnabled(false)
+  assert.ok(!spawn.names().includes('mcp__slack__send_message'))
+
+  // Ordinary UI forks do not store parentSession. Their inherited assistant
+  // message ID identifies the same policy, independent of the current switch.
+  const ordinary = host.child('ordinary-fork', { isSeeded: true }, seed)
+  await ordinary.create()
+  assert.deepEqual(ordinary.names(), ['read_file', 'mcp__github__create_issue', TOOL_SEARCH_NAME])
+  assert.equal(ordinary.catalog(), forkCatalog)
+
+  // A pre-upgrade fork lacks a stored policy, but its system prompt still
+  // carries the old searchable catalog even when current defaults changed.
+  const legacySeed = [seed[0], { type: 'system/message', seq: 1, data: { message: {
+    content: [{ type: 'text', text: forkCatalog }], source: { sections: [{ name: 'personal-tool-search', state: 'active', contentIndex: 0 }] },
+  } } }, { ...header, time: 1100 }, { ...assistant, data: { message: { id: 'legacy-message' } } }, seed[4]]
+  const oldFork = host.child('legacy-fork', { isSeeded: true }, legacySeed)
+  await oldFork.create()
+  assert.deepEqual(oldFork.names(), ordinary.names())
+  assert.equal(oldFork.catalog(), forkCatalog)
+
+  const restricted = host.child('restricted', { origin: 'subagent', parentSession: 'parent', isSeeded: true }, seed, undefined,
+    FIXTURES.filter(tool => tool.name !== 'mcp__github__create_issue'))
+  await restricted.create()
+  assert.equal(restricted.root().get('mcp__github__create_issue', restricted.agent), undefined)
+  assert.doesNotMatch(restricted.catalog(), /mcp__github__create_issue/)
+  await assert.rejects(search(restricted.root(), { names: ['mcp__github__create_issue'] }), /No tool/)
+
+  const ownHeader = { tools: fork.root().getAll(fork.agent).map(({ name, description, parameters }) => ({ name, description, parameters })) }
+  await settings.close()
+  settings = await openToolSearchSettings(store, false)
+  const resumed = inheritanceHarness(settings).child('fork', fork.session.header, seed, ownHeader)
+  await resumed.create()
+  assert.equal(resumed.catalog(), forkCatalog)
+  assert.deepEqual(resumed.names(), fork.names())
+  await settings.close()
 })
