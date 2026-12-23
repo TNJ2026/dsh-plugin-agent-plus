@@ -45,7 +45,7 @@ async function setup(t) {
     ctx: { effect: register => register(), tools: { guard: guard => guards.push(guard) } } }
   const signal = AbortSignal.timeout(3000)
   const messages = [
-    { role: 'system', content: [{ type: 'text', text: 'host<!-- dsh-personal-context:start -->private<!-- dsh-personal-context:end -->' }] },
+    { role: 'system', content: [{ type: 'text', text: '<!-- dsh-personal-context:soul-start -->private soul<!-- dsh-personal-context:soul-end -->host<!-- dsh-personal-context:start -->private<!-- dsh-personal-context:end -->' }] },
     { role: 'user', id: 'old', content: [{ type: 'text', text: 'history' }] },
     { role: 'user', id: 'new', content: [{ type: 'text', text: '  raw\n prompt  ' }] },
   ]

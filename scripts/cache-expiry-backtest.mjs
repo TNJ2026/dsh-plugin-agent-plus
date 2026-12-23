@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadSessions, replay, evaluate } from './cache-policy-backtest.mjs'
 import { prefixCuts, segments } from './cache-segment-backtest.mjs'
-import { summaryReserve } from '../lib/prompt-cache/compaction.js'
+import { summaryReserve } from './cache-policy/compaction.js'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
 
 const hour = 3600000, day = 24*hour

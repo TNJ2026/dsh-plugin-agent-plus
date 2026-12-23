@@ -17,7 +17,7 @@ node training/cli.js export --input ./session.zip --output ./sft.jsonl.gz --form
 
 Repeat `--input` to combine ZIPs, Session v4 JSONL logs, or their gzip and Zstandard forms. Duplicate Session IDs are exported once. Use `--descendants` to include child Sessions from a ZIP. A `.gz` output is gzip compressed. The command refuses to overwrite existing files.
 
-On an authenticated DSH Web page, `api/dsh-personal-context/training?sessionId=<ID>&format=sft` downloads one Session. The URL is document-relative. This route reuses the Host's Session log reader and applies the Host's installed projections. If an offline log requires a custom projection, export it through the Host.
+Offline conversion reports a reconstruction failure for logs that require custom message projections.
 
 ## Run a prompt batch
 

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { writeText } from '../text-files.js'
-import { batchedPersistence } from './persistence.js'
+import { writeText } from '../../lib/text-files.js'
+import { batchedPersistence } from '../../lib/prompt-cache/persistence.js'
 
 const day = 86400000
 const hash = z.string().regex(/^[a-f0-9]{32}$/)

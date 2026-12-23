@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { followupHistory } from '../lib/prompt-cache/forecast.js'
+import { followupHistory } from '../scripts/cache-policy/forecast.js'
 
 const hour = 3600000
 const day = 24 * hour

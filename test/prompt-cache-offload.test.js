@@ -84,7 +84,7 @@ test('manual turns, warm cache, short gaps and disabled settings never cut', t =
     assert.equal(f.observer.report().requests, options.scheduled === false ? 0 : 2)
   }
   const f = fixture(t)
-  for (const flag of ['cacheHistory', 'cacheBySession', 'cacheObserve', 'promptCacheEnabled']) {
+  for (const flag of ['cacheHistory', 'cacheBySession', 'promptCacheEnabled']) {
     f.disabled.add(flag)
     f.run(f.first)
     assert.equal(f.observer.report().mode, 'off')

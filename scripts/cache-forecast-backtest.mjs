@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { followupHistory } from '../lib/prompt-cache/forecast.js'
+import { followupHistory } from './cache-policy/forecast.js'
 
 const root = process.argv[2] ?? join(homedir(), '.dsh/sessions')
 const now = Date.now()

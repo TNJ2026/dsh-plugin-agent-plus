@@ -4,7 +4,8 @@ import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
-import { admit, cost } from '../lib/prompt-cache/economics.js'
+import { cost } from '../lib/prompt-cache/economics.js'
+import { admit } from './cache-policy/renewal.js'
 import { tokens } from '../lib/prompt-cache/ledger.js'
 
 const root = process.argv[2] ?? join(homedir(), '.dsh/sessions')

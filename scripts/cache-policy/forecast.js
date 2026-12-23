@@ -2,9 +2,9 @@ import { calibration } from './calibration.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { writeText } from '../text-files.js'
-import { batchedPersistence } from './persistence.js'
-import { sessionKey } from './ledger.js'
+import { writeText } from '../../lib/text-files.js'
+import { batchedPersistence } from '../../lib/prompt-cache/persistence.js'
+import { sessionKey } from '../../lib/prompt-cache/ledger.js'
 
 const hour = 3600000
 const day = 24 * hour

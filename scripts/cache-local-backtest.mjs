@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadSessions, replay, evaluate } from './cache-policy-backtest.mjs'
 import { prefixCuts } from './cache-segment-backtest.mjs'
-import { estimateCompaction, summaryReserve } from '../lib/prompt-cache/compaction.js'
-import { earlyDecision } from '../lib/prompt-cache/tool-reads.js'
+import { estimateCompaction, summaryReserve } from './cache-policy/compaction.js'
+import { earlyDecision } from './cache-policy/tool-reads.js'
 
 const day=86400000
 const gate={mode:'observe',earlyMinTurns:6,earlyToolReads:true,observeBreakEven:true}

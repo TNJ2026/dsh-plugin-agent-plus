@@ -6,7 +6,7 @@ Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and
 
 [Installation](#installation) · [Quick start](#quick-start) · [Personal Assistant and memory](#personal-assistant-and-memory) · [Managed agents](#managed-agents) · [Kanban](#kanban) · [Scheduled tasks](#scheduled-tasks) · [Skills and tools](#skills-and-tools) · [Training data export and batch runs](#training-data-export-and-batch-runs) · [Settings](#settings)
 
-[Prompt cache monitoring](docs/prompt-cache.zh-CN.md) is off by default. Set `promptCache.mode` to `monitor` in the plugin config to track provider cache usage without additional requests. Paid refresh requires a verified adapter. No live route ships enabled.
+[Prompt cache monitoring](docs/prompt-cache.zh-CN.md) is off by default. The settings card is hidden. Set `promptCache.mode` to `monitor` in the plugin config or use the settings API to track provider cache usage without additional requests. Legacy refresh configurations are treated as monitoring only.
 
 <details>
 <summary>Desktop screenshots</summary>
@@ -52,7 +52,7 @@ To use Personal Assistant for new conversations by default, open **Settings → 
 
 1. Open **Settings → Agent Plus** and enable **Memory search** (记忆检索) and **In-chat memory proposals** (聊天中的记忆提议).
 2. In the same settings page, open **Personal Context → User**, add a preference such as “Use metric units,” and save it.
-3. Start a **Personal Assistant** (个人助手) chat and send a message. Open **Personal Context** (个人上下文) above the conversation to check the read-only snapshot.
+3. Start a **Personal Assistant** (个人助手) chat and send a message. Open **Agent Plus** above the conversation to check the read-only snapshot.
 4. To keep a project convention available across chats, ask the assistant to remember it. Check the workspace on the approval card before approving the change.
 
 ## Personal Assistant and memory
@@ -73,9 +73,9 @@ Edit the three files in **Settings → Agent Plus → Personal Context**. Switch
 
 At first launch, Agent Plus creates missing Markdown files from the old YAML values and keeps the YAML as a backup. Existing Markdown files take precedence. You can edit the files externally and reopen the panel or refocus the window to see changes.
 
-At the first message, the plugin reads the latest files from disk and saves a snapshot under the session ID in DSH storage. It appends nonempty sections in Soul, User, Memory order. Existing chats keep their snapshots. After an upgrade, other presets drop any personal context injected by older versions on their next model request.
+At the first message, the plugin reads the latest files from disk and saves a snapshot under the session ID in DSH storage. For Personal Assistant, nonempty Soul is placed at the beginning of the system prompt, before the DSH identity and preset instructions. User and Memory remain at the end. Existing chats keep their snapshots and move their saved Soul to the beginning on their next model request. After an upgrade, other presets drop any personal context injected by older versions on their next model request.
 
-The read-only **Personal Context** tab appears above the conversation after the first message, even when DSH hides Trace. When the chat is idle, select **Apply latest context** (应用最新上下文) and confirm to replace just this chat’s snapshot with all three saved values. This sends no message. The next request uses the updated context and may rebuild the prompt cache.
+The read-only **Agent Plus** tab appears above the conversation after the first message, even when DSH hides Trace. When the chat is idle, select **Apply latest context** (应用最新上下文) and confirm to replace just this chat’s snapshot with all three saved values. This sends no message. The next request uses the updated context and may rebuild the prompt cache.
 
 ### Memory library
 
@@ -102,7 +102,7 @@ Workspace entries live in `personal-context/workspaces/` under the profile. Retr
 
 ### In-chat memory proposals
 
-In a Personal Assistant session, the model can call `memory` to propose additions, replacements, or deletions in `MEMORY.md`, `USER.md` and `SOUL.md`. Open **Memory approvals** (记忆写入审批) in Personal Context to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
+In a Personal Assistant session, the model can call `memory` to propose additions, replacements, or deletions in `MEMORY.md`, `USER.md` and `SOUL.md`. Open **Memory approvals** (记忆写入审批) in the conversation’s Agent Plus tab to see the source, target file, and proposed changes. Cards include the user's original words, session and message identifiers, and any conditions for applying a memory.
 
 **Only approved proposals change the files.** Pending proposals survive restarts. Rejecting a proposal removes it. Manual edits save immediately. For managed agents, approved Soul entries supplement the configured role when the context refreshes.
 
@@ -229,7 +229,7 @@ Agents can be used from conversations with different presets. Existing managed c
 
 Disabling an agent keeps its tasks running unless you choose to pause them. When enabling the agent again, you can resume tasks paused by Agent Plus if their target and revision still match. Running tasks are allowed to finish.
 
-Each agent has its own memory. The Memory tab in agent details lets you edit that agent’s global memory directly in one text field. Separate distinct entries with a line containing `§`. Agent-proposed additions and replacements continue through the approval flow. Use the sidebar Memory page for per-entry settings and workspace memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** (下次请求应用角色与记忆) in the conversation’s **Personal Context** (个人上下文) tab. If you disable an agent, you can still open its primary conversation from the workspace and search approved memory. Re-enable it to submit new proposals.
+Each agent has its own memory. The Memory tab in agent details lets you edit that agent’s global memory directly in one text field. Separate distinct entries with a line containing `§`. Agent-proposed additions and replacements continue through the approval flow. Use the sidebar Memory page for per-entry settings and workspace memory. Approval cards identify the agent. Approved entries are available through `memory_search`. To refresh the role and always-loaded memory snapshot, choose **Apply role and memory on the next request** (下次请求应用角色与记忆) in the conversation’s **Agent Plus** tab. If you disable an agent, you can still open its primary conversation from the workspace and search approved memory. Re-enable it to submit new proposals.
 
 Delegations run through native DSH subagents. Kanban runs use separate task conversations by default and also support selecting an existing conversation. Agents use their own approved global memory and recall workspace memory for their current workspace. The agent can search its own history with `agent_session_search`.
 
@@ -334,7 +334,7 @@ Send `/learn` and describe the workflow. The assistant shows the full draft or d
 
 When enabled, the plugin reviews a successfully completed Personal Assistant turn after at least five tool calls by default. It can propose one new skill or a full revision of an editable project or personal skill per turn.
 
-Open **Skill approvals** (技能审批) in Personal Context to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
+Open **Skill approvals** (技能审批) in the conversation’s Agent Plus tab to inspect the name, description, rationale, source session, original user message, and full content. Choose where to save a new skill.
 
 | Destination | Default path |
 | --- | --- |
@@ -362,13 +362,13 @@ Skill review uses the session's model. It has its own quota and statistics, meas
 
 ### On-demand tool loading
 
-Set the profile default in **Settings → Agent Plus**. Choose **Session tools** (会话工具) in an ordinary chat or **Personal Context** (个人上下文) in Personal Assistant and managed agent conversations.
+Set the profile default in **Settings → Agent Plus**. Personal Assistant and managed agent conversations keep the per-session control in **Agent Plus**. Ordinary chats and other presets have no separate tool panel.
 
-- **Follow global** (跟随全局) applies the current profile setting. This is the default for new sessions and sessions with an automatic snapshot from earlier versions.
+- **Follow global** (跟随全局) applies the profile setting only to sessions using the Personal Assistant preset. Other presets default to off (默认（关闭）) and retain any saved session overrides.
 - **On** (开启) shows a short catalog of matching tools, by default `mcp__*`. The model searches by name or capability with `tool_search`. Matches become callable on the next step.
 - **Off** (关闭) declares all tools available to the session.
 
-Changes apply on the next turn. Explicit choices survive restarts until you select **Follow global**. Tool permissions stay unchanged. This feature requires DSH 0.2.3-alpha.4 or later. Sessions using programmatic tool calling or a custom tool registry keep their existing behavior.
+Changes apply on the next turn. Explicit choices survive restarts until you restore the session default. Tool permissions stay unchanged. This feature requires DSH 0.2.3-alpha.4 or later. Sessions using programmatic tool calling or a custom tool registry keep their existing behavior.
 
 Open **Settings → Agent Plus → Skills and tools → Manage tool loading** (管理工具加载方式). Search by plugin, tool name or description. Select a group or all matching rows to apply a change in bulk, or use a tool's dropdown. Changing the search clears the selection. Each tool can be always loaded, loaded on demand, or reset to the YAML default. Changes are saved by exact tool name for this profile and apply to sessions with on-demand loading enabled from their next turn. Only configurable tools appear in the list. These tools stay resident whenever the session has access, even with wildcard patterns or earlier overrides — `ask_user_question`, `todo_write`, `exit_plan_mode`, `read`, `glob`, `grep`, `bash`, `edit`, `write`. The list uses the host registry, groups MCP tools by server and falls back to known names or Other when plugin metadata is missing.
 
@@ -393,12 +393,12 @@ Each search adds a model round trip. New tools are appended to the list, keeping
 
 ## Training data export and batch runs
 
-Use the export endpoint in an authenticated DSH Web session to download a saved conversation as JSONL. Give the exported trace to an agent to analyze a failure, or prepare examples for fine-tuning.
+Convert a DSH Session ZIP or log to JSONL using the offline CLI. Give the exported trace to an agent to analyze a failure, or prepare examples for fine-tuning.
 
 - **Request traces (`trace`)** preserve model requests, tool calls, and outputs for debugging and regression tests.
 - **Supervised fine-tuning examples (`sft`)** use the assistant’s final output as the training target. Select high-quality examples before fine-tuning.
 
-**Web training data export** controls the Web download endpoint. The offline CLI can still convert sessions, and SDK batch runs can save compressed datasets. [Training export and batch run guide](docs/training.md)
+SDK batch runs can also save compressed datasets. [Training export and batch run guide](docs/training.md)
 
 ## Settings
 
@@ -409,7 +409,6 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 | [Memory and review](#personal-assistant-and-memory) | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
 | [Skills and tools](#skills-and-tools) | Manual learning with `/learn`, background skill generation, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
 | Collaboration and messaging | Kanban, Kanban direct-message notifications, automatic dispatch, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
-| Data export | [Web training data export](#training-data-export-and-batch-runs) | The offline CLI remains available. |
 
 Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
 

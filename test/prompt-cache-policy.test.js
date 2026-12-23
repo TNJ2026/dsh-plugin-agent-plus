@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { observeRead, earlyDecision } from '../lib/prompt-cache/tool-reads.js'
+import { observeRead, earlyDecision } from '../scripts/cache-policy/tool-reads.js'
 import { trace, replay, evaluate, reserveScenario } from '../scripts/cache-policy-backtest.mjs'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
 

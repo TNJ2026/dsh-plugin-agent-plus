@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { trace } from './cache-policy-backtest.mjs'
-import { estimateCompaction, summaryReserve } from '../lib/prompt-cache/compaction.js'
+import { estimateCompaction, summaryReserve } from './cache-policy/compaction.js'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
 import { sessionKey } from '../lib/prompt-cache/ledger.js'
-import { earlyDecision } from '../lib/prompt-cache/tool-reads.js'
+import { earlyDecision } from './cache-policy/tool-reads.js'
 
 const ledger = process.argv[2] ?? join(homedir(), '.dsh/profiles/desktop/personal-context/prompt-compression-v1.json')
 const root = process.argv[3] ?? join(homedir(), '.dsh/sessions')

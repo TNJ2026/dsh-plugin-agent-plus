@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { followupHistory } from '../lib/prompt-cache/forecast.js'
-import { estimateCompaction, summaryReserve } from '../lib/prompt-cache/compaction.js'
+import { followupHistory } from './cache-policy/forecast.js'
+import { estimateCompaction, summaryReserve } from './cache-policy/compaction.js'
 import { deepseekPrice } from '../lib/prompt-cache/deepseek-pricing.js'
-import { earlyDecision, observeRead } from '../lib/prompt-cache/tool-reads.js'
+import { earlyDecision, observeRead } from './cache-policy/tool-reads.js'
 import { tokens } from '../lib/prompt-cache/ledger.js'
 
 const day = 86400000

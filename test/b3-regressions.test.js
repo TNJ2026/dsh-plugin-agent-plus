@@ -243,17 +243,16 @@ test('P2-024 one hundred charges coalesce into one disk write and stop flushes a
   assert.equal(writes, 2)
 })
 
-test('P2-024 explicit normal process exit flushes pending ledger, compression and forecast journals', t => {
+test('P2-024 explicit normal process exit flushes pending ledger and offline forecast journals', t => {
   const { dir, folder } = fixture(t)
   const script = `
     import { ledger } from './lib/prompt-cache/ledger.js'
-    import { followupHistory } from './lib/prompt-cache/forecast.js'
+    import { followupHistory } from './scripts/cache-policy/forecast.js'
     const request = { provider: 'p', model: 'm', sessionId: 'id' }
     const book = ledger(process.argv[1])
     const forecast = followupHistory(process.argv[1])
     for (let i = 0; i < 10; i++) {
       book.charge(request, 'normal', 'unowned', { inputTokens: 1, outputTokens: 1 })
-      book.record(request, 'compact-observe')
       forecast.complete(request)
     }
     process.exit(0)
@@ -262,7 +261,7 @@ test('P2-024 explicit normal process exit flushes pending ledger, compression an
     cwd: fileURLToPath(new URL('..', import.meta.url)),
   })
   assert.equal(JSON.parse(fs.readFileSync(join(folder, 'prompt-cache-v1.json')))[0].requests, 10)
-  assert.equal(JSON.parse(fs.readFileSync(join(folder, 'prompt-compression-v1.json'))).length, 10)
+  assert.equal(fs.existsSync(join(folder, 'prompt-compression-v1.json')), false)
   assert.equal(JSON.parse(fs.readFileSync(join(folder, 'prompt-followups-v1.json')))[0].turns, 10)
   assert.ok(JSON.parse(fs.readFileSync(join(folder, 'prompt-calibration-v1.json'))).length > 0)
 })

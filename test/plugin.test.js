@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { memoryStorage } from './kanban/harness.js'
 import { featureSettings, scheduleImEnabled } from '../lib/feature-settings.js'
 import { apply } from '../lib/index.js'
 import { missingManagedInput } from '../lib/managed-agents.js'
+import { SOUL_START, SOUL_END, promptSection } from '../lib/prompt-cache/section.js'
 
 const personalPreset = 'dsh-personal-chat'
 const marker = '<!-- dsh-personal-context:start -->'
@@ -33,7 +35,8 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
   const tools = new Map()
   const events = new Map()
   const cleanup = []
-  let section, runtime, recallContext, completionContext
+  const sections = new Map()
+  let runtime, recallContext, completionContext
   t.after(async () => {
     for (const dispose of cleanup.reverse()) await dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -72,13 +75,18 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       if (definition.name === 'agent-plus-recalled-memory') recallContext = definition
       else if (definition.name === 'agent-plus-user-delegation-completion') completionContext = definition
       else runtime = definition
-    }, section: definition => { section = definition } },
+      if (services.realHost) cleanup.push(services.realHost.systemPrompt.context(definition))
+    }, section: definition => {
+      sections.set(definition.name, definition)
+      if (services.realHost) cleanup.push(services.realHost.systemPrompt.section(definition))
+    } },
     on: (event, listener) => {
       const previous = events.get(event)
       events.set(event, ['agent/created', 'session/event'].includes(event) && previous ? async (...args) => {
         await previous(...args)
         await listener(...args)
       } : listener)
+      if (services.realHost && ['agent/pre-step', 'agent/request'].includes(event)) cleanup.push(services.realHost.on(event, listener))
       return () => events.delete(event)
     },
     logger: { warn: (_message, error) => assert.fail(error) },
@@ -99,6 +107,11 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
           records.set(row.id, row)
         }
       }
+      if (name === 'dsh_personal_context') {
+        for (const [id, snapshot] of Object.entries(services.personalSnapshots ?? {})) {
+          records.set(id, tables.snapshots.valueSchema.parse(snapshot))
+        }
+      }
       return { close: async () => {}, table: name => ({
         get: id => records.get(id), entries: () => records.entries(),
         put: async (id, value) => records.set(id, tables[name].valueSchema.parse(value)),
@@ -113,6 +126,10 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     return JSON.parse(await tools.get(name).execute(args,
       { agent: { session: current }, callId, signal: new AbortController().signal }))
   }
+  const renderSections = (agent, signal, modelSelection) => [...sections.values()]
+    .sort((a, b) => a.order - b.order)
+    .map(definition => ({ name: definition.name, order: definition.order,
+      text: definition.text({ agent, signal, modelSelection }) }))
   return {
     dir,
     toolAvailable: (name, agent) => tools.get(name)?.when?.({ agent }),
@@ -121,11 +138,13 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
     recallContext: (current, signal) => recallContext.text({ agent: { session: current }, signal }),
     completionContext: (current, signal) => completionContext.text({ agent: { session: current }, signal }),
     skills,
-    prompt: (current, signal = new AbortController().signal) => section.text({ agent: { session: current }, signal, modelSelection: {} }),
+    promptSections: (current, signal = new AbortController().signal) => renderSections({ session: current }, signal, {}),
+    prompt: (current, signal = new AbortController().signal) => renderSections({ session: current }, signal, {}).map(section => section.text).filter(Boolean).join('\n\n'),
     step: (current, signal, decision = enter, messages = []) => events.get('agent/pre-step')({ agent: { session: current }, signal, messages }, async () => decision),
+    prepareRequest: (current, signal) => events.get('agent/request')({ agent: { session: current }, signal, turn: 2, step: 1 }, async () => ({})),
     async activate(agent) { await events.get('agent/created')({ agent }) },
     emitSession: (session, type) => events.get('session/event')(session, { type }),
-    assemble(agent, signal) { return section.text({ agent, signal, modelSelection: agent.model.current() }) },
+    assemble(agent, signal) { return renderSections(agent, signal, agent.model.current()).map(section => section.text).filter(Boolean).join('\n\n') },
     managedStep(agent, signal, modelSelection, messages = []) {
       return events.get('agent/pre-step')({ agent, signal, modelSelection, messages }, async () => enter)
     },
@@ -191,6 +210,148 @@ test('personal context locks the prompt actually assembled and later sessions us
     snapshot: { memory: '初始记忆', soul: 'Soul 文本', user: 'User 文本' } })
   assert.equal((await request('session')).status, 400)
   assert.equal((await request('session?id=missing')).status, 404)
+})
+
+test('ordinary Soul precedes the harness identity and shares the locked User and Memory snapshot', async t => {
+  const current = session('soul-first', personalPreset)
+  const host = await mount(t, [current])
+  const signal = new AbortController().signal
+  const sections = host.promptSections(current, signal)
+  const soul = sections.find(section => section.name === 'personal-soul')
+  const context = sections.find(section => section.name === 'personal-context')
+  assert.ok(soul.order < -1000)
+  assert.equal(soul.text, `${SOUL_START}\n\n## Soul\n\nSoul 文本\n\n${SOUL_END}`)
+  assert.doesNotMatch(context.text, /## Soul|Soul 文本/)
+  assert.match(context.text, /## User\n\nUser 文本[\s\S]*## Memory\n\n初始记忆/)
+  writeFileSync(join(host.dir, 'personal-context', 'SOUL.md'), 'later soul')
+  await host.step(current, signal)
+  assert.match(host.prompt(current), /Soul 文本/)
+  assert.match(host.prompt(session('new-soul', personalPreset)), /later soul/)
+  assert.equal(host.prompt(session('standard-soul', 'standard')), '')
+})
+
+test('existing structured and legacy Soul snapshots request a host head rebuild only when needed', async t => {
+  const locked = { enabled: true, soul: 'old soul', user: 'old user', memory: 'old memory' }
+  const old = promptSection(locked)
+  const current = session('structured-soul', personalPreset, `Base prompt\n${old}`)
+  const historical = session('legacy-soul', personalPreset, `Base prompt\n${old}`)
+  const host = await mount(t, [current, historical], { personalSnapshots: { [current.id]: locked } })
+  for (const target of [current, historical]) {
+    const writes = []
+    target.surface = { systemNodes: [] }
+    target.append = (...args) => writes.push(args)
+    const signal = new AbortController().signal
+    const sections = host.promptSections(target, signal)
+    const soul = sections.find(section => section.name === 'personal-soul').text
+    const context = sections.find(section => section.name === 'personal-context').text
+    assert.match(soul, /old soul/)
+    assert.doesNotMatch(context, /old soul/)
+    assert.match(context, /old user[\s\S]*old memory/)
+    assert.equal((await host.step(target, signal)).startsRequestSeries, true)
+    assert.equal(writes.length, 0)
+    await host.prepareRequest(target, signal)
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0][1].message.source, { kind: 'system-prompt' })
+    assert.deepEqual(writes[0][1].message.content, [])
+    await host.prepareRequest(target, signal)
+    assert.equal(writes.length, 1)
+    // DSH replaces the system head and clears previous admissions on rebuild.
+    target.deriveMessages = () => [{ role: 'system', content: [soul, 'Base prompt', context].map(text => ({ type: 'text', text })) }]
+    const next = new AbortController().signal
+    host.prompt(target, next)
+    assert.equal((await host.step(target, next)).startsRequestSeries, false)
+    await host.prepareRequest(target, next)
+    assert.equal(writes.length, 1)
+    const saved = (await (await host.request('session?id=' + target.id)).json()).snapshot
+    assert.deepEqual(saved, target === current ? { soul: locked.soul, user: locked.user, memory: locked.memory } : { legacyText: old })
+    target.preset = 'standard'
+    const switched = new AbortController().signal
+    assert.equal(host.prompt(target, switched), '')
+    assert.equal((await host.step(target, switched)).startsRequestSeries, true)
+    await host.prepareRequest(target, switched)
+    assert.equal(writes.length, 2)
+  }
+  const olderHost = session('older-host', personalPreset, `Base prompt\n${old}`)
+  const olderSignal = new AbortController().signal
+  olderHost.append = () => assert.fail('older DSH already replaces the prompt on a new series')
+  assert.match(host.prompt(olderHost, olderSignal), /old soul/)
+  assert.equal((await host.step(olderHost, olderSignal)).startsRequestSeries, true)
+  await host.prepareRequest(olderHost, olderSignal)
+})
+
+const dshEngine = resolve(process.env.DSH_ROOT ?? '../deepseek-harness', 'packages/compaction/compaction-basic/lib/index.js')
+test('real DSH loop rebuilds an old combined prompt with Soul first and preserves conversation history', {
+  skip: !existsSync(dshEngine) ? 'requires built DSH_ROOT' : false,
+  timeout: 6000,
+}, async t => {
+  const load = name => import(createRequire(dshEngine).resolve('@deepseek-ai/' + name))
+  const { Context } = await load('cordis')
+  const { mountAgentLoopTestDependencies } = await load('dsh-agent-loop-testkit')
+  const { LlmAdapter, createUserMessage } = await load('dsh-llm')
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const provider = 'fixture', model = 'local'
+  const requests = []
+  class Adapter extends LlmAdapter {
+    async resolveModel() { return { provider, id: model, name: model, context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      requests.push(options.messages)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'answer' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin((await load('dsh-agent-loop')).default, { agents: [] })
+  ctx.llm.registerAdapter([provider], new Adapter())
+  const locked = { enabled: true, soul: 'old soul', user: 'old user', memory: 'old memory' }
+  const dispose = ctx.systemPrompt.section({ name: 'personal-context', order: 11000, text: promptSection(locked) })
+  ctx.systemPrompt.section({ name: 'fixture-persona', order: 0, text: 'fixture persona' })
+  const agent = await ctx.agentLoop.create('soul-migration', { provider, model })
+  const followup = async text => {
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+    await agent.whenIdle()
+  }
+  await followup('before migration')
+  assert.equal(requests.length, 1)
+  const oldHistory = requests[0].filter(message => message.role !== 'system')
+  dispose()
+  const host = await mount(t, [agent.session], { realHost: ctx, agentPresets: { presetForSession: () => personalPreset },
+    personalSnapshots: { [agent.session.id]: locked } })
+  await followup('after migration')
+  assert.equal(requests.length, 2)
+  const system = requests[1].filter(message => message.role === 'system')
+  assert.equal(system.length, 1)
+  assert.ok(system[0].content[0].text.startsWith(`${SOUL_START}\n\n## Soul\n\nold soul\n\n${SOUL_END}`))
+  const combined = system[0].content.map(block => block.text).join('\n')
+  assert.equal(combined.match(/old soul/g).length, 1)
+  assert.match(combined, /old soul[\s\S]*fixture persona[\s\S]*old user[\s\S]*old memory/)
+  assert.deepEqual(requests[1].filter(message => message.role !== 'system').slice(0, oldHistory.length), oldHistory)
+  const resetCount = () => agent.session.snapshotEvents().filter(event => event.type === 'system/message' && event.data.message.source.reset).length
+  const resets = resetCount()
+  const hasSectionAdmissions = Array.isArray(agent.session.surface?.systemNodes)
+  if (hasSectionAdmissions) assert.ok(resets > 0)
+  await followup('still locked')
+  assert.equal(requests.length, 3)
+  assert.equal(resetCount(), resets)
+  writeFileSync(join(host.dir, 'personal-context', 'SOUL.md'), 'updated soul')
+  await followup('disk edit alone')
+  assert.equal(requests[3].find(message => message.role === 'system').content[0].text, system[0].content[0].text)
+  assert.equal(resetCount(), resets)
+  assert.equal((await host.request('session?id=' + agent.session.id, { action: 'apply' })).status, 200)
+  await followup('applied')
+  const applied = requests[4].filter(message => message.role === 'system')
+  assert.equal(applied.length, 1)
+  assert.match(applied[0].content[0].text, /updated soul/)
+  assert.doesNotMatch(JSON.stringify(applied), /old soul/)
+  assert.equal(resetCount(), resets + Number(hasSectionAdmissions))
+  writeFileSync(join(host.dir, 'personal-context', 'SOUL.md'), '')
+  assert.equal((await host.request('session?id=' + agent.session.id, { action: 'apply' })).status, 200)
+  await followup('cleared')
+  const cleared = requests[5].filter(message => message.role === 'system')
+  assert.equal(cleared.length, 1)
+  assert.doesNotMatch(JSON.stringify(cleared), /soul-start|updated soul|old soul/)
+  assert.equal(resetCount(), resets + 2 * Number(hasSectionAdmissions))
 })
 
 test('apply reads saved profile fields only for the selected idle personal session and refreshes its prompt', async t => {
@@ -380,7 +541,7 @@ test('tool search API stores the switch for later personal chat Sessions and rej
 })
 
 test('session tool search overrides stay independent from the global settings endpoint', async t => {
-  const { request } = await mount(t)
+  const { request } = await mount(t, [session('first', 'chat'), session('second', personalPreset), session('third', personalPreset)])
   const state = async id => (await request('tool-search?sessionId=' + id)).json()
   const save = async (sessionId, enabled) => (await request('tool-search', { sessionId, enabled })).json()
   assert.equal((await state('first')).override, null)
@@ -392,6 +553,10 @@ test('session tool search overrides stay independent from the global settings en
   assert.equal((await state('third')).enabled, true)
   assert.equal((await save('second', null)).enabled, true)
   assert.equal((await state('first')).override, true)
+  assert.equal((await state('first')).followsGlobal, false)
+  assert.equal((await save('first', null)).enabled, false)
+  assert.equal((await state('third')).followsGlobal, true)
+  assert.equal((await state('unknown')).enabled, false)
   assert.equal((await request('tool-search', { enabled: null })).status, 400)
   assert.equal((await request('tool-search', { sessionId: '../test', enabled: true })).status, 400)
   assert.equal((await request('tool-search?sessionId=')).status, 400)
@@ -458,6 +623,12 @@ test('ordinary and personal chat roots follow live overrides without changing to
   assert.deepEqual(a.names(), all)
   assert.deepEqual(b.names(), deferred)
   await host.emitSession(a.current, 'turn/end')
+  assert.deepEqual(a.names(), all)
+  a.current.preset = personalPreset
+  assert.deepEqual(a.names(), deferred)
+  a.current.preset = 'standard'
+  assert.deepEqual(a.names(), all)
+  await host.request('tool-search', { sessionId: 'ordinary', enabled: true })
   assert.deepEqual(a.names(), deferred)
   const response = await host.request('tool-search', { sessionId: 'personal', enabled: false })
   assert.equal((await response.json()).supported, true)
@@ -1043,6 +1214,13 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.equal(conflict.status, 409)
   const alternative = agents.get((await open(alt)).sessionId)
   assert.match(host.assemble(alternative, new AbortController().signal), /Alternate role[\s\S]*Relevant on-demand memories are automatically recalled for each user message/)
+  const alternativeFiles = join(host.dir, 'managed-agents', alt.id, 'personal-context')
+  writeFileSync(join(alternativeFiles, 'USER.md'), 'alternate user')
+  writeFileSync(join(alternativeFiles, 'MEMORY.md'), 'alternate memory')
+  const alternativePrompt = host.assemble(alternative, new AbortController().signal)
+  assert.match(alternativePrompt, /Alternate role[\s\S]*alternate user[\s\S]*alternate memory[\s\S]*Relevant on-demand memories/)
+  const legacyGuidance = promptSection({ enabled: true, soul: 'role', user: 'user', memory: 'memory', guidance: 'guidance', stableGuidance: true })
+  assert.match(legacyGuidance, /role[\s\S]*guidance[\s\S]*user[\s\S]*memory/)
 
   const catalog = await request()
   assert.equal(catalog.presets, undefined)
@@ -1279,7 +1457,9 @@ test('interrupted claims are reconciled from durable splices and ignore resumed 
 })
 
 test('Agent Plus switches persist independently, reuse tool search and ignore retired context settings', async t => {
-  const host = await mount(t, [], {}, { values: { memory: false, soul: false, user: false, cacheWebPreview: true, cacheTextPreview: true } })
+  const host = await mount(t, [], {}, { values: { memory: false, soul: false, user: false, cacheWebPreview: true, cacheTextPreview: true,
+    promptCacheAutoCompact: true, promptCacheAutoRenew: true, cacheStablePrefix: true, cacheObserve: true, trainingExport: true },
+    cacheOptions: { compressionTokens: 64000, idleMs: 60000 } })
   const state = async () => (await host.request('settings')).json()
   const toggle = async (key, enabled) => {
     const response = await host.request('settings', { key, enabled })
@@ -1287,7 +1467,7 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 24)
+  assert.equal(Object.keys(initial.values).length, 19)
   assert.equal(initial.values.cleanupWorkspaceMemory, true)
   await toggle('cleanupWorkspaceMemory', false)
   assert.equal(featureSettings(host.dir, {}).enabled('cleanupWorkspaceMemory'), false)
@@ -1307,22 +1487,24 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
   await toggle('cacheScheduledOffload', false)
   const cache = async () => (await host.request('prompt-cache')).json()
   assert.equal(initial.values.promptCacheEnabled, false)
-  for (const key of ['cacheStablePrefix', 'cacheDiagnostics', 'cacheBySession', 'cacheHistory']) assert.equal(initial.values[key], true)
+  for (const key of ['cacheDiagnostics', 'cacheBySession', 'cacheHistory']) assert.equal(initial.values[key], true)
   assert.equal(Object.hasOwn(initial.values, 'cacheShowCosts'), false)
   assert.equal(Object.hasOwn(initial.cacheOptions, 'dailyBudget'), false)
   assert.equal((await host.request('settings', { key: 'cacheShowCosts', enabled: true })).status, 400)
   assert.equal((await host.request('settings', { key: 'dailyBudget', value: 0.25 })).status, 400)
-  assert.equal(initial.values.cacheObserve, false)
-  for (const [key, value] of Object.entries({ previewThreshold: 12000, previewTokens: 8192, historyDays: 90, compressionTokens: 64000, idleMs: 60000 })) {
+  for (const [key, value] of Object.entries({ previewThreshold: 12000, previewTokens: 8192, historyDays: 90 })) {
     assert.equal((await host.request('settings', { key, value })).status, 200)
     assert.equal(featureSettings(host.dir, {}).option(key), value)
     assert.equal((await host.request('settings', { key, value: -1 })).status, 400)
   }
-  for (const key of ['promptCacheAutoCompact', 'promptCacheAutoRenew']) {
-    assert.equal(initial.values[key], false)
-    await toggle(key, true)
-    assert.equal(featureSettings(host.dir, {}).enabled(key), true)
-    await toggle(key, false)
+  for (const key of ['promptCacheAutoCompact', 'promptCacheAutoRenew', 'cacheStablePrefix', 'cacheObserve']) {
+    assert.equal(Object.hasOwn(initial.values, key), false)
+    assert.equal(featureSettings(host.dir, {}).enabled(key), false)
+    assert.equal((await host.request('settings', { key, enabled: true })).status, 400)
+  }
+  for (const key of ['compressionTokens', 'idleMs']) {
+    assert.equal(Object.hasOwn(initial.cacheOptions, key), false)
+    assert.equal((await host.request('settings', { key, value: 60000 })).status, 400)
   }
   assert.equal((await cache()).mode, 'off')
   await toggle('promptCacheEnabled', true)
@@ -1373,8 +1555,9 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
   assert.equal((await (await host.request('skills')).json()).review.enabled, true)
   await toggle('scheduleIm', false)
   assert.equal(scheduleImEnabled(host.dir), false)
-  await toggle('trainingExport', false)
-  assert.equal((await host.request('training')).status, 403)
+  assert.equal(Object.hasOwn(initial.values, 'trainingExport'), false)
+  assert.equal((await host.request('settings', { key: 'trainingExport', enabled: true })).status, 400)
+  assert.equal(host.hasRoute('training'), false)
   const restored = featureSettings(host.dir, { reviewEnabled: true, reviewCorrectionTrigger: true })
   assert.equal(restored.enabled('reviewEnabled'), false)
   assert.equal(restored.enabled('reviewCorrectionTrigger'), true)

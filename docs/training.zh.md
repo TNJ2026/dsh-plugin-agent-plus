@@ -17,7 +17,7 @@ node training/cli.js export --input ./session.zip --output ./sft.jsonl.gz --form
 
 `--input` 可重复，用于合并多个 ZIP、Session v4 JSONL 或其 gzip、Zstandard 压缩文件。同一个 Session ID 只导出一次。加 `--descendants` 可包含 ZIP 中的子会话。输出路径以 `.gz` 结尾时自动压缩，已有文件会阻止写入。
 
-支持会话导出的 DSH Web 还可以通过已登录页面的 `api/dsh-personal-context/training?sessionId=<ID>&format=sft` 下载单个会话；地址相对于当前 DSH Web 页面。该入口复用宿主的 Session 日志读取，支持宿主已注册的消息投影。离线转换遇到依赖自定义投影的日志会报告重建失败，可改用宿主导出。
+离线转换遇到依赖自定义消息投影的日志时，会报告无法重建会话。
 
 ## 批量执行提示词
 

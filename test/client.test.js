@@ -1,4 +1,3 @@
-import { sessionKey } from '../lib/prompt-cache/ledger.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -123,38 +122,14 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   const toolSearchChanges = []
   const overrides = new Map()
   let globalEnabled = false
-  let cacheStatsV2 = false
-  let cacheFails = false
+  let cacheRequests = 0
   const cacheOptions = { previewThreshold: 6000, previewTokens: 4096, historyDays: 30, compressionTokens: 32000, idleMs: 30000, dailyBudget: 0.50 }
   const flags = { cacheContentPreview: true, cacheScheduledOffload: true, cacheStablePrefix: true, cacheDiagnostics: true, cacheBySession: true,
     cacheShowCosts: true, cacheObserve: false, cacheHistory: true, promptCacheEnabled: true, promptCacheAutoCompact: false, promptCacheAutoRenew: false, cleanupWorkspaceMemory: true, reviewEnabled: true, reviewCorrectionTrigger: false, skillReviewEnabled: false }
   const fetch = async (url, options) => {
     if (url.endsWith('/prompt-cache')) {
-      if (cacheFails) return Response.json({ error: 'retry' }, { status: 500 })
-      const totals = {
-          normal: { webPreviews: 2, webSkippedTokens: 4567, webReads: 1, webReadTokens: 200, webSearches: 1, webRanges: 0, webSaved: 0.4, webReadCost: 0.2, compared: 2, baseline: 0.1, comparedCost: 0.025, misses: 2, change_append: 1, change_tools: 1, requests: 3, unpriced: 1, unknownCache: 1, unknownUsage: 0, cacheReadTokens: 750, measuredPromptTokens: 1000, estimatedCost: 0.025 },
-          cache_warm: { requests: 1, unpriced: 0, estimatedCost: 0.000012 },
-      }
-      const periods = Object.fromEntries([1,7,30].map(d => {
-        const current = { ...totals, ...(cacheStatsV2 ? { compaction: { requests: 1, estimatedCost: 0.05, unpriced: 0 } } : {}), normal: { ...totals.normal, requests: d + 2 } }
-        return [d, { totals: current, sessions: [{ key: sessionKey('current'), requests: 3, cost: 0.19,
-          saved: 0.34, input: 100, read: 76, unpriced: 0, compared: 3, ordinary: 3 }], models: [{ provider: 'route', model: 'flash', ...current }],
-          daily: [{ date: '2026-12-18', ...current }] }]
-      }))
-      return Response.json({ mode: flags.promptCacheEnabled ? 'monitor' : 'off', currency: 'CNY',
-        ...(options && flags.promptCacheEnabled && cacheStatsV2 ? {
-          compressionBudget: { limit: 0.50, remaining: 0.45, reserved: 0 },
-          compression: { periods: { 1: { attempts: 1, completed: 1, recovered: 1, net: 0.02, actual: 7 } },
-            rows: [{ day: Math.floor(Date.parse('2026-12-18') / 86400000), time: Date.now(), key: sessionKey('current'),
-              sent: true, reason: 'compact-done', early: true, model: 'flash', actual: 7, paidAt: 6, net: 0.02,
-              active: true, estimatedCost: 0.05 }, {
-              day: Math.floor(Date.parse('2026-12-18') / 86400000), time: Date.now(), key: sessionKey('current'),
-              sent: false, reason: 'compact-short', early: true, model: 'flash', actual: 2, expected: 0.03, followups: 3,
-              simulation: { status: 'pending', requests: 3, reads: 24000, rebuild: 0.01, net: -0.004 } }] }
-        } : {}),
-        calibration: { mature: 12, pending: 2 }, compaction: 'observe', early: true, earlyToolReads: true, totals, periods, recent: [{ early: true, reason: 'compact-inactive', toolObservation: true, model: 'flash',
-          sessionId: 's2', time: Date.now(), pressure: 0.765, followups: 3, adjustment: -1, baseFollowups: 4, calibrationSamples: 6, breakEven: 6, contextTokens: 32400, expected: 0.006 }, { purpose: 'normal', reason: 'monitor' }, { purpose: 'cache_warm', reason: 'renewed',
-          time: Date.now(), provider: 'fixture', model: 'demo', sessionId: 's1', usage: { cacheReadTokens: 9000 }, estimatedCost: 0.000012 }] })
+      cacheRequests++
+      return Response.json({ error: 'hidden cache card must not request statistics' }, { status: 500 })
     }
     if (url.endsWith('/settings')) {
       if (options.method === 'POST') {
@@ -182,7 +157,8 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
         overrides.set(id, input.enabled)
       }
       const override = overrides.get(id) ?? null
-      return Response.json({ enabled: override ?? globalEnabled, globalEnabled, override, tools: ['mcp__*'], supported: true })
+      const followsGlobal = id === 'current'
+      return Response.json({ enabled: override ?? (followsGlobal && globalEnabled), globalEnabled, followsGlobal, override, tools: ['mcp__*'], supported: true })
     }
     if (url.endsWith('/skills')) {
       if (options.method === 'POST') {
@@ -218,123 +194,31 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   }
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   new Function('window', 'document', 'fetch', source)(window, document, fetch)
-  assert.deepEqual(registrations, ['个人上下文'])
+  assert.deepEqual(registrations, ['Agent Plus'])
   assert.equal(settings.get('settings.section'), settings.get('plugins.bundle.config'))
   await React.act(async () => root.render(React.createElement(settings.get('settings.section'))))
-  const expand = async title => {
-    const control = [...mount.querySelectorAll('summary,button[aria-expanded]')].find(el => el.textContent.startsWith(title))
-    assert.ok(control, title)
-    await React.act(async () => control.click())
-    return control.parentElement
-  }
-  await expand('高级设置')
   const switches = [...mount.querySelectorAll('[role=switch]')]
   const switchFor = title => switches.find(input => (input.getAttribute('aria-label') ||
     document.getElementById(input.getAttribute('aria-labelledby')).textContent) === title)
   const isChecked = title => switchFor(title).checked ?? switchFor(title).getAttribute('aria-checked') === 'true'
-  assert.equal(switches.length, 22)
-  const stats = mount.querySelector('.ap-cache')
-  assert.doesNotMatch(stats.querySelector('.ap-cache-head').textContent, /北京时间/)
-  assert.equal(switchFor('网页按需读取'), undefined)
-  assert.equal(switchFor('长文本按需读取'), undefined)
-  assert.equal(switchFor('长内容按需读取'), undefined)
-  assert.equal(switchFor('定时任务旧网页卸载'), undefined)
-  assert.doesNotMatch(mount.textContent, /触发长度|预览长度/)
-  assert.equal(isChecked('压缩后台评估'), false)
-  const cachePanel = mount.querySelector('section[aria-label="提示词缓存"]')
-  const parameters = [
-    ['历史统计保留时间', 'historyDays', '30 天', 90, '90 天'],
-    ['自动压缩上下文门槛', 'compressionTokens', '32K tokens', 64000, '64K tokens'],
-    ['自动压缩空闲时间', 'idleMs', '30 秒', 60000, '1 分钟'],
-  ]
-  assert.equal(cachePanel.querySelectorAll('.ap-menu-field').length, parameters.length)
-  for (const [title, key, current, next, nextLabel] of parameters) {
-    if (legacy) {
-      const select = cachePanel.querySelector('select[aria-label="' + title + '"]')
-      assert.equal(select.selectedOptions[0].textContent, current)
-      await React.act(async () => {
-        select.value = String(next)
-        select.dispatchEvent(new window.Event('change', { bubbles: true }))
-      })
-    } else {
-      const button = cachePanel.querySelector('button.ap-menu-trigger[aria-label="' + title + '，' + current + '"]')
-      assert.ok(button.querySelector('svg'))
-      await React.act(async () => button.click())
-      const entries = [...cachePanel.querySelectorAll('[role=menuitem]')]
-      assert.equal(entries.find(item => item.getAttribute('aria-checked') === 'true').textContent, current)
-      await React.act(async () => entries.find(item => item.textContent === nextLabel).click())
-      assert.equal(button.getAttribute('aria-expanded'), 'false')
-      assert.equal(button.textContent, nextLabel)
-    }
-    assert.equal(cacheOptions[key], next)
-  }
-  if (!legacy) {
-    assert.equal(switchFor('提示词前缀优化').tagName, 'BUTTON')
-    await React.act(async () => cachePanel.querySelector('[aria-label^="历史统计保留时间，"]').click())
-    await React.act(async () => [...cachePanel.querySelectorAll('[role=menuitem]')].find(el => el.textContent === '7 天').click())
-    assert.match(mount.querySelector('[role=dialog]').textContent, /清除期限外/)
-    await React.act(async () => mount.querySelector('[data-modal-autofocus]').click())
-    assert.equal(cacheOptions.historyDays, 90)
-  }
+  assert.equal(switches.length, 13)
+  assert.equal(mount.querySelector('section[aria-label="数据导出"]'), null)
+  assert.equal(switchFor('网页训练数据导出'), undefined)
+  assert.equal(mount.querySelector('section[aria-label="提示词缓存"]'), null)
+  assert.equal(mount.querySelector('.ap-cache'), null)
+  for (const title of ['提示词缓存监测', '缓存未命中分析', '分会话统计', '历史统计持久化',
+    '压缩后台评估', '自动压缩', '自动续期', '提示词前缀优化', '网页按需读取', '长文本按需读取',
+    '长内容按需读取', '定时任务旧网页卸载', '费用统计']) assert.equal(switchFor(title), undefined)
+  assert.doesNotMatch(mount.textContent, /提示词缓存|历史统计保留时间|缓存统计|触发长度|预览长度/)
+  await React.act(async () => window.dispatchEvent(new window.Event('focus')))
+  assert.equal(cacheRequests, 0)
+  assert.equal(flags.promptCacheEnabled, true)
+  assert.equal(flags.cacheHistory, true)
   assert.equal(flags.cacheContentPreview, true)
   assert.equal(flags.cacheScheduledOffload, true)
+  assert.equal(cacheOptions.historyDays, 30)
   assert.equal(cacheOptions.previewThreshold, 6000)
   assert.equal(cacheOptions.previewTokens, 4096)
-  const assertNoPreviewStats = () => assert.doesNotMatch(stats.textContent, /长内容按需读取|预览省略量|回读量|关键词定位|范围回读|预览上限/)
-  assertNoPreviewStats()
-  assert.equal(switchFor('费用统计'), undefined)
-  assert.doesNotMatch(mount.textContent, /每日压缩预算|费用统计|预估费用|缓存预计节省/)
-  assert.equal(isChecked('自动压缩'), false)
-  assert.equal(isChecked('自动续期'), false)
-  const renewalHint = () => document.getElementById(switchFor('自动续期').getAttribute('aria-describedby')).textContent
-  assert.match(renewalHint(), /会话空闲.*缓存到期前.*尝试延长缓存有效期.*可能产生费用.*开启后也不会发送续期请求/)
-  assert.doesNotMatch(stats.textContent, /缓存感知压缩|续期记录|缓存续期/)
-  await React.act(async () => switchFor('自动压缩').click())
-  assert.equal(flags.promptCacheAutoCompact, true)
-  assert.doesNotMatch(stats.textContent, /续期记录/)
-  await React.act(async () => switchFor('自动续期').click())
-  assert.equal(flags.promptCacheAutoRenew, true)
-  for (const title of ['缓存感知压缩', '调度与跳过记录', '未命中分析', '分模型统计', '续期记录']) await expand(title)
-  const assertNoAmounts = () => assert.doesNotMatch(stats.textContent, /CNY|¥|费用|估价|节省|净收益|净支出|收益率|成本|剩余预算|单价|价格版本/)
-  assertNoAmounts()
-  assert.deepEqual([...stats.querySelectorAll('dd')].map(el => el.textContent), ['75.0%', '3 次请求', '1 次请求'])
-  assertNoPreviewStats()
-  assert.match(stats.textContent, /未命中分析（2 次请求）.*仅追加消息.*工具声明/)
-  assert.match(stats.textContent, /续期记录（1）.*续期成功.*fixture.*demo.*s1.*9,000/)
-  assert.match(stats.textContent, /工具缓存复用 · 已评估 1 次，额外符合压缩条件 0 次/)
-  assert.match(stats.textContent, /缓存感知压缩 · 仅评估.*无需等待缓存到期.*提前压缩 · 活跃度或预计续聊次数不足.*76.5%.*32,400 tokens.*预计续聊 3 次.*原预测 4 次/)
-  assert.match(stats.textContent, /已观察满 24 小时 12 条，观察中 2 条/)
-  const ranges = stats.querySelectorAll('.ap-period button')
-  assert.equal(ranges.length, 3)
-  await React.act(async () => ranges[1].click())
-  assert.deepEqual([...stats.querySelectorAll('tbody td:last-child')].map(el => el.firstChild.textContent), ['75.0%', '75.0%'])
-  assert.match(stats.textContent, /9 次请求.*每日请求与命中率.*12-18.*分模型统计.*flash/)
-  await React.act(async () => ranges[2].click())
-  assert.match(stats.textContent, /32 次请求/)
-  const sessionDetails = await expand('分会话统计')
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
-  assert.match(sessionDetails.textContent, /Flash 测试.*76.0%/)
-  assertNoAmounts()
-  cacheStatsV2 = true
-  await React.act(async () => ranges[0].click())
-  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
-  assert.match(stats.textContent, /压缩成功率100.0%.*实际续聊 7 次/)
-  assert.match(stats.textContent, /续聊观察 · 追踪中 1 条.*实际续聊 2 次 · 缓存读取 24,000 tokens（3 次请求）/)
-  assertNoAmounts()
-  await React.act(async () => switchFor('自动续期').click())
-  await React.act(async () => switchFor('自动压缩').click())
-  assert.doesNotMatch(stats.textContent, /缓存感知压缩|续期记录|缓存续期/)
-  await React.act(async () => switchFor('提示词缓存监测').click())
-  assert.equal(switchFor('自动压缩').disabled, true)
-  assert.equal(switchFor('自动续期').disabled, true)
-  assert.equal(flags.promptCacheEnabled, false)
-  assert.match(stats.textContent, /监测已关闭/)
-  cacheFails = true
-  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
-  assert.match(stats.textContent, /读取缓存统计失败/)
-  cacheFails = false
-  await React.act(async () => stats.querySelector('.ap-cache-head > button').click())
-  assert.equal(stats.querySelector('[role=alert]'), null)
   for (const title of ['常驻记忆 · Memory', '助手风格 · Soul', '用户偏好 · User']) assert.equal(switchFor(title), undefined)
   assert.equal(switchFor('自动派发').disabled, true)
   assert.ok(switches.every(input => document.getElementById(input.getAttribute('aria-describedby')).textContent))
@@ -491,7 +375,7 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
     await click(mount.querySelectorAll('[role=menuitem]')[['inherit', 'on', 'off'].indexOf(mode)])
   }
   assert.equal(toolLabel(), '跟随全局（已关闭）')
-  assert.match(mount.textContent, /工具按需加载.*按需加载 mcp__\* 工具/)
+  assert.match(mount.textContent, /工具按需加载.*开启后，模型仅在需要时加载工具的完整定义，减少上下文占用。可在设置中管理工具的加载方式。/)
   await choose('on')
   assert.equal(toolLabel(), '开启')
   await choose('off')
@@ -502,13 +386,16 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   assert.equal(toolLabel(), '跟随全局（已开启）')
   assert.deepEqual(toolSearchChanges, [true, false, null].map(enabled => ({ sessionId: 'current', enabled })))
   assert.match(mount.textContent, /已保存，下轮对话生效/)
-  state.byId.current.projectionValues.agentPreset = 'standard'
+  for (const preset of ['chat', 'standard', 'custom']) {
+    state.byId.current.projectionValues.agentPreset = preset
+    for (const listener of sessionListeners) listener()
+    assert.equal(view, null)
+    assert.deepEqual(registrations, ['Agent Plus'])
+  }
+  state.byId.current.projectionValues.agentPreset = 'dsh-personal-chat'
   for (const listener of sessionListeners) listener()
-  assert.equal(registrations.at(-1), '会话工具')
-  await React.act(async () => root.render(React.createElement(view, { sessionId: 'ordinary', useSession: select => select({}) })))
-  assert.ok(!mount.querySelector('textarea'))
-  await choose('off')
-  assert.deepEqual(toolSearchChanges.at(-1), { sessionId: 'ordinary', enabled: false })
+  assert.equal(typeof view, 'function')
+  assert.deepEqual(registrations, ['Agent Plus', 'Agent Plus'])
   state.byId.current.retainedBy.mainView = 0
   for (const listener of sessionListeners) listener()
   assert.equal(view, null)
