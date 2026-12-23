@@ -12,6 +12,15 @@ dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#release'
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
 
+## 0.39.0
+
+- Soul 编辑和后台记忆审查产生的提案需审批；现有 Soul 快照迁移到系统提示词开头。
+- 按需工具加载支持 Agent fork 继承，个人助手会话可独立管理工具策略。
+- 跨平台发现并启动 Codex、Claude Code、Antigravity CLI，隐藏未安装的后端。
+- 完善看板投递、权限与执行控制，刷新工作区记忆管理。
+- 简化缓存与训练设置：保留缓存监测与离线训练工具，移除自动缓存维护和 Web 训练导出。
+- GitHub Release 同时提供固定文件名及版本化安装包，dsh-market 可检查官方稳定发行。
+
 ## 0.38.3
 
 - 在「自动化任务」中选择任务，打开「消息投递」配置目标和条件，展开查看近 7 天的投递记录。Agent Plus 设置保留全局 IM 开关。
