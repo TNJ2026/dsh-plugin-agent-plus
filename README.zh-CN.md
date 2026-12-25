@@ -13,7 +13,7 @@
 
 | [![智能体](assets/screenshots/01-agents.png)](assets/screenshots/01-agents.png) | [![任务看板](assets/screenshots/02-kanban.png)](assets/screenshots/02-kanban.png) |
 | --- | --- |
-| [![任务投递](assets/screenshots/03-task-delivery.png)](assets/screenshots/03-task-delivery.png) | [![个人上下文](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |
+| [![个人上下文](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |  |
 | [![记忆](assets/screenshots/05-memory.png)](assets/screenshots/05-memory.png) | [![旧版提示词缓存统计](assets/screenshots/06-prompt-cache.png)](assets/screenshots/06-prompt-cache.png) |
 
 </details>
@@ -302,9 +302,7 @@ Agent Plus 为其他插件提供 `agentPlusAgents` Cordis 服务。`list()` 和 
 
 ## 定时任务
 
-在 DSH 0.3.0-rc.4 的「自动化任务」中选择已有任务，打开详情页的「消息投递」标签。查看已有任务的执行位置，设置额外投递目标和条件。可选择 本地文件或 macOS 通知。原生任务仍会在 DSH 对话内执行。详见[投递配置](docs/automation.zh.md)。
-
-DSH 0.3.0-alpha.1 和 0.3.0-rc.1 沿用原生自动化。仅处理投递服务运行期间收到的新任务，要求单个任务与保存的提示词匹配并在一小时内完成。混合输入、多个任务合批、提示词被编辑时均跳过。回复最多 8,000 字，关闭期间或发送状态不明的结果不自动补发。脚本执行和增强版定时任务界面仍仅适用于 0.2.3-alpha.4。
+在 DSH 0.3 及以上版本中，请在原生「自动化任务」中管理任务，并在关联会话中查看回复。
 
 在 DSH 0.2.3-alpha.4 上启用插件后，原「定时任务」页面会显示运行状态、结果和可打开的链接。可配置免模型的 Bash 脚本任务。配置说明见[定时任务的运行记录](docs/automation.zh.md)。
 

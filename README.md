@@ -13,7 +13,7 @@ Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and
 
 | [![Agents](assets/screenshots/01-agents.png)](assets/screenshots/01-agents.png) | [![Kanban](assets/screenshots/02-kanban.png)](assets/screenshots/02-kanban.png) |
 | --- | --- |
-| [![Task delivery](assets/screenshots/03-task-delivery.png)](assets/screenshots/03-task-delivery.png) | [![Personal context](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |
+| [![Personal context](assets/screenshots/04-personal-context.png)](assets/screenshots/04-personal-context.png) |  |
 | [![Memory](assets/screenshots/05-memory.png)](assets/screenshots/05-memory.png) | [![Prompt cache](assets/screenshots/06-prompt-cache.png)](assets/screenshots/06-prompt-cache.png) |
 
 </details>
@@ -302,9 +302,7 @@ Create and switch boards in the board header. Existing tasks belong to the defau
 
 ## Scheduled tasks
 
-In DSH 0.3.0-rc.4, select an existing task in Automation and open **消息投递** to view the current execution location and configure an optional local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
-
-On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler for local result delivery. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
+On DSH 0.3 and later, manage tasks in Automation and read replies in the linked conversation.
 
 On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, and links. You can configure approved Bash scripts that run without a model. See [scheduled task runs](docs/automation.md) for configuration.
 

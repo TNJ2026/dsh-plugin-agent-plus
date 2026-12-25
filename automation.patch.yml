@@ -19,6 +19,3 @@
     - id: personal-schedule-ui
       name: ./automation/runtime/ui/index.js
       disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
-    # Keep the entry ID for older profile overlays. Legacy routes are ignored.
-    - id: personal-schedule-im
-      name: ./automation/results.js

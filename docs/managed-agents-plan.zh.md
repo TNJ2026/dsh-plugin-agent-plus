@@ -92,7 +92,7 @@ P1 支持其他 Preset 时，门控改为「属于某个智能体，或是个人
 - 只读工具从 Host 验证的调用方归属取得固定 Session ID，沿用智能体任务视图的目标匹配规则。宿主调度服务的 `list` 只接受 `active`、`limit` 和 `offset`，不能按目标过滤，因此插件通过 `catalog()` 取得全部任务，在 Host 侧按目标过滤后再计算分页和总数，工具结果只返回过滤后的数据。实现前确认 `0.2.3-alpha.4` 的 `personal-schedule` 提供相同的 `catalog()`。详情每次按任务 ID 读取当前记录，并核对实际目标。任务不存在和不属于该智能体时返回同样的不可用结果。归属无法验证时停用只读入口。
 - 未来开放模型写入时，Host 校验操作者归属、任务归属和实际目标，写入目标限定为自己的固定会话。普通 `new` 和 `new_once` 任务自动创建的会话沿用普通会话作用域。
 - 任务编辑若改到其他会话，应从该智能体的关联视图移除。换绑固定会话时，先列出仍指向旧会话的任务，用户逐项决定是否迁移，已有历史继续保留。
-- 为 `0.2.3-alpha.4` 准备首版验收专用 overlay。原生组合启用 `schedule`、`api-remotes`、`ui-primitives`、`ui-schedule`，禁用 `personal-schedule`、`personal-schedule-remotes`、`personal-schedule-primitives`、`personal-schedule-ui`、`personal-schedule-im`。增强组合恢复插件的默认行配置。每次切换先停止原 Host，再用同一个 profile 和数据目录启动，保持智能体面板启用。
+- 为 `0.2.3-alpha.4` 准备首版验收专用 overlay。原生组合启用 `schedule`、`api-remotes`、`ui-primitives`、`ui-schedule`，禁用 `personal-schedule`、`personal-schedule-remotes`、`personal-schedule-primitives`、`personal-schedule-ui`。增强组合恢复插件的默认行配置。每次切换先停止原 Host，再用同一个 profile 和数据目录启动，保持智能体面板启用。
 
 ### 固定会话的增长与更换
 

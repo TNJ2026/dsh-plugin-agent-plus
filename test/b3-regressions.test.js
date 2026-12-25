@@ -11,12 +11,9 @@ import { registerMemoryLibrary } from '../lib/memory-library.js'
 import { rankMemory } from '../lib/memory-records.js'
 import { openTextFiles } from '../lib/text-files.js'
 import { featureSettings } from '../lib/feature-settings.js'
-import { nativeResults } from '../automation/native-results.js'
-import { promptDigest } from '../lib/agent-delegation.js'
 import { ledger } from '../lib/prompt-cache/ledger.js'
 import { installPromptCache } from '../lib/prompt-cache/index.js'
 
-const day = 86400000
 function fixture(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'agent-plus-b3-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -109,96 +106,6 @@ test('P2-019 malformed JSON and structurally invalid settings recover defaults a
     assert.deepEqual(JSON.parse(fs.readFileSync(path)), { values: { memorySearch: false }, since: {} })
     assert.ok(fs.readdirSync(folder).filter(name => name.startsWith('agent-plus.json.corrupt-')).some(name =>
       fs.readFileSync(join(folder, name), 'utf8') === invalid))
-  }
-})
-
-test('P2-020/021/023 restart recovers long-running results, expires unresolved runs and prunes timestamped receipts safely', async t => {
-  const { dir } = fixture(t)
-  const now = Date.now()
-  const makeRun = (messageId, age) => {
-    const scheduledAt = new Date(now - age).toISOString()
-    return { messageId, deliveredAt: scheduledAt, scheduledAt, targetSessionId: messageId, prompt: 'report' }
-  }
-  const completedLater = makeRun('later', 2 * 3600000)
-  const expired = makeRun('expired', 2 * day)
-  const legacy = makeRun('legacy', 3600000)
-  const existing = makeRun('existing', day)
-  const oldComplete = makeRun('old-complete', 2 * day)
-  const unreadable = makeRun('unreadable', 2 * day)
-  const runEvents = (run, complete = false) => [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'user/message', data: { id: run.messageId, source: { kind: 'schedule' }, content: [{ type: 'text',
-      text: ['[SCHEDULE REMINDER]', 'This is a scheduled message from the user', 'schedule_id_json: "task"',
-        'occurrence_at: ' + run.scheduledAt, 'reminder_prompt_json: "report"'].join('\n') }] } },
-    ...(complete ? [{ type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'result:' + run.messageId }] } } },
-      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }] : []),
-  ]
-  const runs = [completedLater, expired, legacy, existing, oldComplete, unreadable]
-  const events = new Map(runs.map(run => [run.targetSessionId, runEvents(run, [legacy, existing, oldComplete].includes(run))]))
-  const key = id => 'schedule-' + promptDigest(JSON.stringify(['task', id]))
-  const receipts = new Map([[key('legacy'), 'sent'], [key('existing'), { status: 'sent', at: now - day }],
-    ['stale', { status: 'sent', at: now - 8 * day }]])
-  const sent = []
-  const publishers = new Map([['task', { from: new Date(now - 3 * day).toISOString(), channel: 'file',
-    deliver: async (body, op) => { assert.equal(receipts.get(op).status, 'unknown'); sent.push(body); return 'sent' } }]])
-  const ctx = {
-    on: () => () => {}, logger: { warn: assert.fail },
-    schedule: { history: async () => ({ records: [...runs] }) },
-    get: name => name === 'sessions' && { get: id => ({ snapshotEvents: () => {
-      if (id === 'unreadable') throw new Error('unavailable')
-      return events.get(id)
-    } }), flush: async () => true },
-    storageDomain: { open: ({ tables }) => ({ close() {}, table: () => ({
-      entries: () => receipts.entries(), get: key => receipts.get(key), delete: key => receipts.delete(key),
-      put: (key, value) => receipts.set(key, tables.receipts.valueSchema.parse(value)),
-    }) }) },
-  }
-  const state = {}
-  const close = await nativeResults(ctx, publishers, state)
-  assert.deepEqual(state.publication('task', 'expired'), { status: 'expired' })
-  assert.deepEqual(state.publication('task', 'unreadable'), { status: 'expired' })
-  assert.deepEqual(state.publication('task', 'old-complete'), { status: 'sent' })
-  assert.equal(receipts.has(key('later')), false)
-  assert.equal(receipts.has('stale'), false)
-  assert.equal(receipts.get(key('legacy')).status, 'sent')
-  assert.equal(receipts.get(key('existing')).at, now - day)
-  await close()
-  events.set('later', runEvents(completedLater, true))
-  for (let i = 0; i < 2; i++) {
-    const close = await nativeResults(ctx, publishers, state)
-    assert.deepEqual(state.publication('task', 'later'), { status: 'sent' })
-    await close()
-  }
-  assert.deepEqual(sent, ['result:old-complete', 'result:later'])
-})
-
-test('P2-022 file and notification failures retain retryable content', async t => {
-  const { dir } = fixture(t)
-  let fail = true
-  const { deliveryManager } = await import('../automation/delivery.js')
-  const publishers = new Map()
-  const manager = deliveryManager({ get: () => undefined }, dir, publishers, async () => {
-    if (fail) throw new Error('notification unavailable')
-  })
-  const signal = new AbortController().signal
-  for (const channel of ['file', ...(process.platform === 'darwin' ? ['notification'] : [])]) {
-    await manager.handle({ id: channel, action: 'save', version: manager.describe(channel).version,
-      route: { enabled: true, channel, condition: 'always' } }, signal)
-    const op = channel + '-op'
-    if (channel === 'file') fs.mkdirSync(join(manager.folder, promptDigest(op) + '.txt'))
-    assert.equal(await publishers.get(channel).deliver('retry me', op, signal), 'failed')
-    const before = manager.describe(channel)
-    assert.equal(before.history[0].status, 'failed')
-    assert.equal(before.history[0].retryable, true)
-    fail = false
-    assert.equal(await manager.handle({ id: channel, action: 'retry', version: before.version, op }, signal), 'sent')
-    assert.equal(manager.describe(channel).history[0].status, 'sent')
-    assert.equal(manager.describe(channel).history[0].retryable, false)
-    publishers.get(channel).expire(channel + '-expired')
-    assert.equal(manager.describe(channel).history[0].status, 'expired')
-    assert.equal(manager.describe(channel).history[0].retryable, false)
-    if (channel === 'file') assert.equal(fs.readFileSync(join(manager.folder, promptDigest(op + '-1') + '.txt'), 'utf8'), 'retry me')
-    fail = true
   }
 })
 
