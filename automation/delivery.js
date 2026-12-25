@@ -1,7 +1,6 @@
 import { inboxTrace } from '../lib/agent-delegation.js'
 import { observeSchedule } from './native-results.js'
 import { inspectSession } from '../lib/session-observation.js'
-import { sendIm } from '../lib/send-im.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -10,14 +9,14 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { writeText } from '../lib/text-files.js'
 import { promptDigest } from '../lib/agent-delegation.js'
-import { scheduleImEnabled, schedulePublishers } from '../lib/feature-settings.js'
+import { schedulePublishers } from '../lib/feature-settings.js'
 import { suggest } from '../lib/suggestions.js'
 
-const route = z.object({
-  channel: z.enum(['session', 'im', 'file', 'notification']),
+const route = z.strictObject({
+  channel: z.enum(['session', 'file', 'notification']),
   condition: z.enum(['always', 'success', 'failure', 'changed', 'important']),
-  enabled: z.boolean(), destination: z.string().max(512).optional(),
-}).refine(r => r.channel !== 'im' || /^[^|\r\n]+\|[^|\r\n]+$/.test(r.destination ?? ''))
+  enabled: z.boolean(),
+})
 const id = z.string().min(1).max(256)
 const input = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
@@ -36,26 +35,24 @@ const run = promisify(execFile)
 const notice = 'on run argv\ndisplay notification (item 1 of argv) with title "Agent Plus"\nend run'
 
 // UI overrides are profile-local. Never rewrite the Host patch or copy credentials.
-export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
+export function deliveryManager(ctx, dir, publishers, notify = run, writeFile = writeText) {
   const folder = join(dir, 'personal-context', 'deliveries')
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   const config = join(folder, 'routes.json')
   const log = join(folder, 'history.json')
-  const saved = new Map(load(config, []))
-  const effective = new Map(routes.map(r => [r.taskId, {
-    channel: 'im', condition: 'success', enabled: true, destination: r.bot + '|' + r.chat, from: r.from,
-  }]))
-  for (const [key, value] of saved) effective.set(key, value)
+  // Ignore retired routes before installing publishers or exposing settings.
+  const stored = route.extend({ from: z.string(), generation: z.string().optional() })
+  const saved = new Map(load(config, []).filter(([, rule]) => stored.safeParse(rule).success))
   let history = load(log, [])
   const baselineFile = join(folder, 'changed-digests.json')
   let baselines = new Map(load(baselineFile, []))
   const version = value => promptDigest(JSON.stringify(value))
-  const get = key => effective.get(key) ?? defaults
+  const get = key => saved.get(key) ?? defaults
   // A changed-only route still needs a comparison value after a quiet week.
   // Keep only a digest keyed by the saved route version, never the message.
   function preserveBaselines() {
     const next = new Map()
-    for (const [key, rule] of effective) {
+    for (const [key, rule] of saved) {
       if (!rule.enabled || rule.condition !== 'changed') continue
       const v = version(rule)
       const digest = history.find(r => r.id === key && r.version === v && r.status === 'sent')?.digest ?? baselines.get(v)
@@ -109,7 +106,7 @@ export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
   async function send(rule, body, op) {
     if (rule.channel === 'file' || rule.channel === 'notification') {
       try {
-        if (rule.channel === 'file') writeText(join(folder, promptDigest(op) + '.txt'), body)
+        if (rule.channel === 'file') writeFile(join(folder, promptDigest(op) + '.txt'), body)
         else {
           if (process.platform !== 'darwin') return 'failed'
           await notify('/usr/bin/osascript', ['-e', notice, '--', body.slice(0, 220)], { timeout: 10000 })
@@ -119,9 +116,7 @@ export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
         return 'failed'
       }
     }
-    const im = ctx.get('im')
-    if (!im?.send || !scheduleImEnabled(dir)) return 'failed'
-    return sendIm(im, rule.destination, body, op)
+    return 'failed'
   }
   async function dispatch(key, rule, body, op, signal, retry = 0) {
     const digest = promptDigest(body)
@@ -154,7 +149,7 @@ export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
       expire: op => remember({ id: key, version: version(rule), op, at: Date.now(), retry: 0, status: 'expired' }),
     })
   }
-  for (const [key, rule] of effective) install(key, rule)
+  for (const [key, rule] of saved) install(key, rule)
   return {
     describe(key) {
       prune()
@@ -168,10 +163,9 @@ export function deliveryManager(ctx, dir, routes, publishers, notify = run) {
       const rule = get(key)
       if (version(rule) !== value.version) throw new Error('投递设置已变化，请刷新。')
       if (value.action === 'save') {
-        const next = { ...value.route, from: new Date().toISOString(), generation: randomUUID() }
+        const next = { ...route.parse(value.route), from: new Date().toISOString(), generation: randomUUID() }
         writeText(config, JSON.stringify([...new Map(saved).set(key, next)]))
         saved.set(key, next)
-        effective.set(key, next)
         install(key, next)
         return
       }
@@ -250,7 +244,7 @@ export function registerDelivery(web, ctx, managed) {
     async fetch(request) {
       if (request.headers.get('content-type') !== 'application/json') return reply({ error: '请求格式无效。' }, 415)
       const check = input.safeParse(await request.json().catch(() => null))
-      if (!check.success) return reply({ error: '请检查任务和目标。IM 目标格式为 机器人 ID|聊天 ID。' }, 400)
+      if (!check.success) return reply({ error: '请检查任务和目标。' }, 400)
       const value = check.data
       const schedule = ctx.get('schedule')
       const manager = schedulePublishers.get(ctx.profileContext.dir)?.manager
@@ -274,7 +268,7 @@ export function registerDelivery(web, ctx, managed) {
           if (registry.archivedSessionIds?.includes(sessionId) || (agent && (!agent.enabled || agent.phase !== 'ready'))) return []
           return [{ sessionId, label: (agent ? agent.name + (agent.auxiliaryBinding ? ' · 辅助' : ' · 固定') : w.title || w.path) + ' · ' + sessionId }]
         }))
-        return reply({ tasks, sessions, outcome, folder: manager.folder, mac: process.platform === 'darwin', im: !!ctx.get('im')?.send })
+        return reply({ tasks, sessions, outcome, folder: manager.folder, mac: process.platform === 'darwin' })
       } catch (error) {
         return reply({ error: /^(投递设置|请先启用|只能重试)/.test(error.message) ? error.message : '操作未完成，请刷新并核对任务状态。' }, 409)
       }

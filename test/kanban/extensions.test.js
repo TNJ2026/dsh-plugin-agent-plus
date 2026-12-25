@@ -4,7 +4,7 @@ import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { boardIm, agentA, mount, session } from './harness.js'
+import { agentA, mount, session } from './harness.js'
 import { prepareWorktree } from '../../lib/kanban/worktree.js'
 
 async function manual(t, services = {}) {
@@ -79,20 +79,6 @@ test('a pending attachment operation keeps the file available for recovery', asy
   assert.deepEqual(result.body, { name: 'test', content: 'b2s=' })
 })
 
-test('an ambiguous IM receipt is recorded without another send on restart', async t => {
-  let sends = 0
-  const h = await manual(t, { im: boardIm(['bot|chat'], async () => { sends++; throw new Error('lost') }) })
-  const { task } = await h.write('create', { title: 'notify', notify: 'bot|chat' })
-  await h.write('transition', { id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
-  await setImmediate()
-  const detail = { action: 'detail', id: task.id }
-  assert.equal((await h.request(detail)).body.notifications[0].status, 'unknown')
-  await h.unmount()
-  const host = await mount(t, { ...h, dir: h.profile })
-  assert.equal((await host.request(detail)).body.notifications[0].status, 'unknown')
-  assert.equal(sends, 1)
-})
-
 test('recovered DSH worktrees must match the run and active working directory', async () => {
   const data = { branch: 'kanban-run', path: '/work', baseCommit: 'abc', repositoryRoot: '/repo' }
   const events = [{ type: 'plugin:worktree/created', ignorable: true, data }]
@@ -143,32 +129,6 @@ test('manual managed sessions can explicitly address a board without changing th
   await h.write('transition', { boardId, id: task.id, revision: 1, to: 'ready' })
   const done = await h.call('kanban_complete', a, { boardId, id: task.id, summary: 'ready' })
   assert.equal(done.task.status, 'done')
-})
-
-test('only opted-in, host-attributed direct messages inherit the private creator chat', async t => {
-  const sent = []
-  const trigger = { via: 'platform', addressed: true, sender: { id: 'creator', self: false },
-    chat: { bot: 'bot', key: 'bot|creator', ref: { type: 'direct', id: 'creator' } } }
-  const h = await manual(t, { im: {
-    sessions: { trigger: id => id === 'session-a' && trigger },
-    async send(chat) { sent.push(chat); return { status: 'confirmed' } },
-  } })
-  const a = session('session-a')
-  const block = async title => {
-    const { task } = await h.call('kanban_create', a, { title }, title)
-    assert.ok(!Object.hasOwn(task, 'notify'))
-    await h.write('transition', { id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
-    await setImmediate()
-  }
-  await block('disabled')
-  await h.toggle(true, 'kanbanDirectIm')
-  await block('direct')
-  trigger.chat.ref.type = 'group'
-  await block('group')
-  trigger.chat.ref.type = 'direct'
-  trigger.sender.self = true
-  await block('self')
-  assert.deepEqual(sent, ['bot|creator'])
 })
 
 test('live budget includes scoped system text, tools and existing messages without committing a step', async () => {
@@ -241,62 +201,19 @@ test('board deletion requires current confirmation and recovers atomically witho
   }
 })
 
-test('board defaults apply only to new tasks and can be overridden or disabled by chat', async t => {
-  const sent = []
-  const chat = session('planner')
-  const im = boardIm(['bot|private', 'bot|team'], async target => { sent.push(target); return { status: 'confirmed' } })
-  const h = await manual(t, { im, sessions: new Map([[chat.id, chat]]),
-    imConnector: { list: () => [{ satoriId: 'bot', label: 'LarkDot' }] } })
-  const { board } = await h.write('createBoard', { name: 'Notify' })
-  const boardId = board.id
-  const call = (title, options = {}) => h.call('kanban_create', chat, { boardId, title, ...options }, title)
-  const before = await call('before')
-  const { notificationTargets } = await h.call('kanban_list', chat, { boardId })
-  assert.deepEqual(notificationTargets.map(target => target.label), ['Lark · LarkDot 私聊', 'Lark · LarkDot 群聊'])
-  assert.doesNotMatch(JSON.stringify(notificationTargets), /bot\|/)
-  const [direct, group] = notificationTargets
-  const set = (revision, defaultNotify) => h.write('setBoardNotification', { boardId, revision, defaultNotify })
-  await set(1, direct.id)
-  assert.match((await call('invalid', { notifyTarget: 'a'.repeat(64) })).error, /未授权/)
-  const inherited = await call('inherited')
-  const none = await call('none', { notifyTarget: null })
-  const override = await call('override', { notifyTarget: group.id })
-  const otherBoard = await h.write('create', { title: 'other board' })
-  await set(2, null)
-  const after = await call('after')
-  for (const { task } of [before, inherited, none, override, otherBoard, after]) {
-    assert.ok(!Object.hasOwn(task, 'notify'))
-    await h.write('transition', { boardId: task.boardId, id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
-    await setImmediate()
-  }
-  assert.deepEqual(sent, ['bot|private', 'bot|team'])
-  im.bindings[0].writable = false
-  const denied = await h.request({ action: 'setBoardNotification', boardId, revision: 3, defaultNotify: direct.id, operationId: randomUUID() })
-  assert.equal(denied.status, 403)
-})
-
-test('managed notification choices honor grants at discovery, creation and delivery', async t => {
-  const sent = []
-  const im = boardIm(['bot|private', 'bot|team'], async key => { sent.push(key); return { status: 'confirmed' } })
-  const h = await manual(t, { im })
-  const a = session('session-a')
-  const owner = h.agents.get(agentA)
-  owner.imTargets = ['bot|private']
-  const [direct, group] = (await h.request()).body.notificationTargets
-  assert.deepEqual((await h.call('kanban_list', a, {})).notificationTargets, [direct])
-  const create = (title, target) => h.call('kanban_create', a, { title, notifyTarget: target.id }, title)
-  assert.match((await create('denied', group)).error, /未授权/)
-  const block = async ({ task }) => {
-    await h.write('transition', { id: task.id, revision: 1, to: 'blocked', reason: 'waiting' })
-    await setImmediate()
-  }
-  await block(await create('allowed', direct))
-  const revoked = await create('revoked', direct)
-  owner.imTargets = []
-  await block(revoked)
-  assert.deepEqual(sent, ['bot|private'])
-  assert.equal((await h.request({ action: 'detail', id: revoked.task.id })).body.notifications[0].status, 'failed')
-  owner.imTargets = ['bot|private']
-  owner.deny = ['agent_im_send']
-  assert.deepEqual((await h.call('kanban_list', a, {})).notificationTargets, [])
+test('board rejects retired chat options and keeps legacy tasks usable without sending', async t => {
+  const h = await manual(t, { im: { send: () => assert.fail('retired chat delivery') } })
+  const { task } = await h.write('create', { title: 'legacy' })
+  assert.equal((await h.request({ action: 'create', operationId: randomUUID(), title: 'new', notify: 'bot|chat' })).status, 400)
+  assert.equal((await h.request({ action: 'setBoardNotification', operationId: randomUUID(), revision: 1, defaultNotify: null })).status, 400)
+  await h.unmount()
+  h.storage.data.get('tasks').get(task.id).notify = 'bot|chat'
+  const next = await mount(t, { storage: h.storage, dir: h.profile, services: h.services })
+  const snapshot = (await next.request()).body
+  assert.equal('notificationTargets' in snapshot, false)
+  assert.equal('notify' in snapshot.tasks[0], false)
+  const response = await next.request({ action: 'transition', operationId: randomUUID(), id: task.id,
+    revision: task.revision, to: 'blocked', reason: 'waiting' })
+  assert.equal(response.status, 200)
+  assert.equal(h.storage.data.get('notifications')?.size ?? 0, 0)
 })

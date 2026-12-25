@@ -3,14 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { JSDOM } from 'jsdom'
 import * as React from 'react'
-import { boardIm, agentB, mount, session } from './harness.js'
+import { agentB, mount, session } from './harness.js'
 
 test('settings reveal the board, and the board creates, completes and comments through the host route', async t => {
   const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id, sessionIds: id === 'one' ? ['session-b'] : [] }))
   const chat = session('planner')
   const host = await mount(t, { services: {
-    im: boardIm(['bot|chat', 'bot|team']),
-    imConnector: { list: () => [{ satoriId: 'bot', label: 'LarkDot' }] },
     sessions: new Map([[chat.id, chat]]),
     workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
     sessionController: { create() {}, resolveAgent() {}, list: async () => ({ items: [{ sessionId: 'session-b', cwd: '/one', projections: { values: { title: 'Existing B chat' } } }] }) },
@@ -91,21 +89,10 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('form [aria-label=标题]', 'Discard me')
   const taskDialog = dialog()
   const environment = taskDialog.querySelector('#kb-worktree-hint').closest('details')
-  const address = taskDialog.querySelector('[aria-label="通知目标"]')
-  const notifications = address.closest('details')
   assert.match(environment.querySelector('summary').textContent, /执行环境.*所选工作区/)
   assert.match(environment.textContent, /任务仍可在所选工作区中执行/)
   assert.ok(environment.querySelector('input[type=checkbox]').disabled)
-  assert.match(notifications.querySelector('summary').textContent, /消息通知.*不通知/)
-  assert.doesNotMatch(notifications.textContent, /工作树/)
-  await React.act(async () => notifications.querySelector('summary').click())
-  assert.ok(notifications.open && !environment.open)
-  assert.ok(!address.disabled)
-  assert.equal(address.tagName, 'SELECT')
-  assert.deepEqual([...address.options].map(row => row.textContent), ['不通知', 'Lark · LarkDot 私聊', 'Lark · LarkDot 群聊'])
-  const targetId = address.options[1].value
-  await type('form [aria-label="通知目标"]', targetId)
-  assert.match(notifications.querySelector('summary').textContent, /LarkDot 私聊/)
+  assert.equal(taskDialog.querySelector('[aria-label=通知目标]'), null)
   const picker = taskDialog.querySelector('input[type=file]')
   await React.act(async () => picker.dispatchEvent(new window.Event('cancel', { bubbles: true })))
   assert.ok(dialog() === taskDialog, 'canceling the file picker keeps the task dialog open')
@@ -342,15 +329,6 @@ test('settings reveal the board, and the board creates, completes and comments t
     await React.act(async () => button(name).click())
     await settle()
   }
-  await clickBoardAction('管理看板')
-  await type('dialog [aria-label=默认通知目标]', targetId)
-  await clickBoardAction('保存通知设置')
-  await clickBoardAction('新建任务')
-  const inherited = dialog().querySelector('[aria-label=通知目标]')
-  assert.match(inherited.selectedOptions[0].textContent, /跟随看板.*LarkDot 私聊/)
-  await type('dialog [aria-label=通知目标]', '')
-  assert.equal(inherited.selectedOptions[0].textContent, '不通知')
-  await React.act(async () => dialog().dispatchEvent(new window.Event('cancel', { cancelable: true })))
   await clickBoardAction('管理看板')
   await type('dialog [aria-label=看板名称]', 'Updated')
   const externalBoard = (await host.request({ action: 'snapshot', boardId: researchBoardId })).body.boards.find(item => item.id === researchBoardId)

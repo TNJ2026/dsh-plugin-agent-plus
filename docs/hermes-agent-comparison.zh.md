@@ -6,7 +6,7 @@ description: "对比 DeepSeek Harness 与 Hermes Agent，并为跨会话记忆�
 
 [English](hermes-agent-comparison.md) | 中文
 
-DSH 一栏包含 `dsh-plugin-agent-plus` 插件为 DSH 0.2.3-alpha.4 增加的运行记录、纯脚本任务和 IM 投递。[插件定时任务说明](automation.zh.md)。
+DSH 一栏包含 `dsh-plugin-agent-plus` 插件为 DSH 0.2.3-alpha.4 增加的运行记录和纯脚本任务。[插件定时任务说明](automation.zh.md)。
 
 ## 概要
 
@@ -72,8 +72,6 @@ Hermes 的 `/learn` 可将对话或参考材料整理成技能。DSH 现已提�
 ### 定时任务
 
 Hermes 和 DSH 都分别显示任务执行和结果投递的状态。DSH 保存指令进入 Session 收件箱的回执，观察接收该指令的轮次，并显示运行状态、可用的回复或错误摘要与会话入口。[Hermes Cron](https://hermesagent.com/docs/user-guide/features/cron)、[DSH 定时与投递](automation.zh.md)。
-
-DSH 支持每个任务配置一个 IM 投递目标。运行记录分别显示执行结果和发送结果。确认发送失败时可重试同一份已保存的摘要。发送中断时显示结果未知。[Hermes Cron](https://hermesagent.com/docs/user-guide/features/cron)、[DSH IM 插件包](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/im-bundle/README.zh.md)。
 
 DSH 纯脚本任务由配置者确认文件摘要和执行目录，宿主在只读隔离中执行。任务运行记录保存退出码和有长度限制的输出。脚本执行无需模型或 Session。[已授权脚本任务](automation.zh.md)。
 

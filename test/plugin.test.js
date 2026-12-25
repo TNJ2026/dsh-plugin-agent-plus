@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { memoryStorage } from './kanban/harness.js'
-import { featureSettings, scheduleImEnabled } from '../lib/feature-settings.js'
+import { featureSettings } from '../lib/feature-settings.js'
 import { apply } from '../lib/index.js'
 import { missingManagedInput } from '../lib/managed-agents.js'
 import { SOUL_START, SOUL_END, promptSection } from '../lib/prompt-cache/section.js'
@@ -647,85 +647,6 @@ test('ordinary and personal chat roots follow live overrides without changing to
   assert.deepEqual(b.names(), deferred)
 })
 
-test('ordinary DSH chat discovers and sends only to live writable Lark bindings', async t => {
-  const chat = session('ordinary-lark', 'chat', '', '/project')
-  const source = { kind: 'user' }
-  const events = [
-    { type: 'turn/start', data: { turn: 1 } },
-    { type: 'step/start', data: { turn: 1, step: 1 } },
-    { type: 'user/message', data: { source } },
-    ...['runtime-context', 'skill-catalog', 'time-context'].map(kind => ({ type: 'user/message', data: { source: { kind } } })),
-  ]
-  chat.snapshotEvents = () => events
-  const direct = 'lark:bot|private'
-  const group = 'lark:bot|team'
-  const bindings = [{ chat: direct, writable: true }, { chat: direct, writable: true },
-    { chat: 'qq:bot|other', writable: true }, { chat: 'lark:bot|readonly', writable: false }]
-  const rule = { bot: '*', writable: true }
-  const calls = []
-  const workspace = { path: '/project', sessionIds: [chat.id] }
-  const agent = { session: chat }
-  const im = {
-    sessions: {},
-    status: () => ({ bots: [{ id: 'lark:bot', platform: 'lark' }, { id: 'qq:bot', platform: 'qq' }], sessions: [{ bindings }] }),
-    chat(key) {
-      const [bot, id] = key.split('|')
-      return { key, bot, source: 'source', ref: { id, type: key === group ? 'group' : 'direct' } }
-    },
-    sources: { get: () => rule },
-    async send(destination, body, options) { calls.push({ destination, body, options }); return { status: 'confirmed' } },
-  }
-  const registry = { list: () => [workspace], archivedSessionIds: [] }
-  const host = await mount(t, [chat], { im, sessions: new Map([[chat.id, chat]]), agents: new Map([[chat.id, agent]]), workspaceRegistry: registry })
-  const available = () => host.toolAvailable('agent_im_send', agent)
-  const list = () => host.runTool(chat, 'agent_im_targets', {})
-  const send = (destination, current = chat) => host.runTool(current, 'agent_im_send', { destination, text: 'test' }, 'send')
-  assert.ok(available())
-  assert.ok(host.toolAvailable('agent_im_targets', agent))
-  assert.deepEqual(await list(), { destinations: [direct], chatTypes: { [direct]: 'direct' } })
-  assert.deepEqual(await send(), { status: 'sent', destination: direct })
-  assert.equal(calls[0].body, 'test')
-  assert.match(calls[0].options.operationId, /^agent-im-[a-f0-9]{64}$/)
-  for (const target of ['qq:bot|other', 'lark:bot|readonly', 'lark:bot|unknown']) {
-    assert.equal((await send(target)).status, 'failed')
-  }
-  bindings.push({ chat: group, writable: true })
-  assert.equal((await list()).chatTypes[group], 'group')
-  assert.equal((await send()).status, 'failed')
-  bindings.splice(0, 2)
-  assert.equal((await send(direct)).status, 'failed')
-  assert.equal((await send()).status, 'failed', 'a sole group is never an implicit recipient')
-  assert.equal(calls.length, 1)
-  assert.deepEqual(await send(group), { status: 'sent', destination: group })
-  rule.writable = false
-  assert.equal(available(), false)
-  assert.equal((await send(group)).status, 'failed')
-  rule.writable = true
-  for (const kind of ['schedule', 'im', 'agent-message', 'retry']) {
-    source.kind = kind
-    assert.equal((await send(group)).status, 'failed')
-  }
-  source.kind = 'user'
-  source.rpcId = 'kanban-test'
-  assert.equal((await send(group)).status, 'failed')
-  delete source.rpcId
-  assert.equal((await send(group, { ...chat })).status, 'failed')
-  chat.header.origin = 'subagent'
-  assert.equal(available(), false)
-  assert.equal((await send(group)).status, 'failed')
-  delete chat.header.origin
-  im.sessions.of = () => ({ sessionId: chat.id })
-  assert.equal(available(), false)
-  delete im.sessions.of
-  agent.model = { current: () => ({ provider: 'agent-plus-agents', model: 'missing' }) }
-  assert.equal(available(), false)
-  delete agent.model
-  registry.archivedSessionIds.push(chat.id)
-  assert.equal(available(), false)
-  assert.equal((await send(group)).status, 'failed')
-  assert.equal(calls.length, 2)
-})
-
 test('managed agents reuse their fixed sessions and keep approved memory and scheduled tasks scoped', async t => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'managed-agents-workspace-')))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -856,85 +777,10 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   })
   const agentA = agents.get(a.sessionId)
   const agentB = agents.get(b.sessionId)
-  await t.test('managed IM delivery authorizes only saved, currently writable targets and checks session ownership', async () => {
-    const destination = 'lark:test|chat-a'
-    const other = 'lark:test|chat-b'
-    const source = { id: 'source', bot: 'lark:test', chats: ['chat-a', 'chat-b'], writable: true }
-    const calls = []
-    let receipt = 'confirmed'
-    services.im = {
-      chat: key => [destination, other].includes(key) ? { key, bot: 'lark:test', source: 'source', ref: { id: key.split('|')[1] } } : undefined,
-      sources: { get: () => source },
-      status: () => ({ sessions: [{ bindings: [{ chat: destination }] }] }),
-      async send(target, body, options) { calls.push({ target, body, options }); return { status: receipt } },
-    }
-    const editable = { name: 'IM tester', role: '', model: { provider: 'test', model: 'default' } }
-    assert.equal((await host.request('agents', { action: 'create', ...editable, imTargets: ['lark:test|unadmitted'] })).status, 400)
-    const item = await request({ action: 'create', ...editable, imTargets: [destination] })
-    assert.deepEqual(item.imTargets, [destination])
-    const { sessionId } = await open(item)
-    const current = agents.get(sessionId).session
-    const original = current.snapshotEvents
-    current.snapshotEvents = (...args) => [...original(...args), { type: 'step/start', data: { turn: 1, step: 1 } }]
-    const detail = await request({ action: 'detail', id: item.id })
-    assert.deepEqual(detail.availableImTargets, [destination])
-    assert.equal(detail.imAvailable, true)
-    assert.deepEqual(await host.runTool(current, 'agent_im_targets', {}), { destinations: [destination] })
-    const send = (session, args, callId = 'call') => host.runTool(session, 'agent_im_send', args, callId)
-    assert.equal((await send(agentB.session, { destination, text: 'test' })).status, 'failed')
-    assert.equal((await send(session('ordinary-im', personalPreset, '', directory), { destination, text: 'test' })).status, 'failed')
-    assert.equal((await send(current, { destination: other, text: 'test' })).status, 'failed')
-    assert.equal(calls.length, 0)
-    assert.deepEqual(await send(current, { text: 'test' }), { status: 'sent', destination })
-    assert.equal(calls[0].target, destination)
-    assert.match(calls[0].options.operationId, /^agent-im-[a-f0-9]{64}$/)
-    receipt = 'uncertain'
-    assert.equal((await send(current, { text: 'uncertain' }, 'second')).status, 'unknown')
-    const auxiliary = await request({ action: 'newAuxiliary', id: item.id, requestId: randomUUID(), workspaceId: workspace.id })
-    const taskSession = agents.get(auxiliary.sessionId).session
-    taskSession.snapshotEvents = () => [{ type: 'step/start', data: { turn: 1, step: 1 } }]
-    receipt = 'confirmed'
-    assert.equal((await send(taskSession, { text: 'task message' })).status, 'sent')
-    const directId = randomUUID()
-    await services.sessionController.create({ sessionId: directId, agentPreset: personalPreset, workspaceId: workspace.id })
-    const directAgent = agents.get(directId)
-    directAgent.session.snapshotEvents = () => [{ type: 'step/start', data: { turn: 1, step: 1 } }]
-    const alias = { provider: 'agent-plus-agents', model: item.id }
-    directAgent.model.select(alias)
-    assert.equal((await host.managedStep(directAgent, new AbortController().signal, alias)).kind, 'enter')
-    assert.equal((await send(directAgent.session, { text: 'direct message' })).status, 'sent')
-    directAgent.model.select(editable.model)
-    await host.managedStep(directAgent, new AbortController().signal, editable.model)
-    assert.equal((await send(directAgent.session, { text: 'unselected' })).status, 'failed')
-    const copy = await request({ action: 'copy', id: item.id, version: item.version })
-    assert.deepEqual(copy.imTargets, [])
-    source.writable = false
-    assert.deepEqual(await host.runTool(current, 'agent_im_targets', {}), { destinations: [] })
-    assert.equal((await send(current, { text: 'revoked' })).status, 'failed')
-    source.writable = true
-    const edit = { action: 'edit', ...editable, id: item.id, version: item.version, enabled: true }
-    const multiple = await request({ ...edit, imTargets: [destination, other] })
-    assert.equal((await send(current, { text: 'ambiguous' })).status, 'failed')
-    assert.equal((await send(current, { destination: other, text: 'explicit' }, 'explicit')).status, 'sent')
-    const disabled = await request({ ...edit, version: multiple.version, enabled: false })
-    assert.equal((await send(current, { destination, text: 'disabled' })).status, 'failed')
-    const denied = await request({ ...edit, version: disabled.version, deny: ['agent_im_send'] })
-    assert.deepEqual(denied.imTargets, [destination, other], 'legacy edits preserve the authorization')
-    assert.equal((await send(current, { destination, text: 'denied' })).status, 'failed')
-    const revoked = await request({ ...edit, version: denied.version, deny: [], imTargets: [] })
-    assert.deepEqual(revoked.imTargets, [])
-    assert.equal((await send(current, { destination, text: 'removed' })).status, 'failed')
-    assert.equal(calls.length, 5)
-    delete services.im
+  await t.test('retired delivery grants are absent and rejected on creation', async () => {
+    assert.equal('imTargets' in a, false)
+    assert.equal((await host.request('agents', { action: 'create', name: 'legacy', role: '', model: null, imTargets: ['bot|chat'] })).status, 400)
   })
-  assert.equal((await host.managedStep(agentA, earlyRequest.signal, earlyRequest.selection, [
-    { id: 'early', content: [{ type: 'text', text: '尚未发送' }], source: { kind: 'user' } },
-  ])).kind, 'reject')
-  assert.equal((await request({ action: 'detail', id: left.id })).drafts[0].text, '尚未发送')
-  assert.equal(agentB.calls[0]({ name: 'session_search' }).info.code, 'MANAGED_AGENT_TOOL_RESTRICTED')
-  assert.equal(agentB.calls[0]({ name: 'schedule_view' }).info.code, 'MANAGED_AGENT_TOOL_RESTRICTED')
-  assert.equal(agentB.calls[0]({ name: 'memory_search' }), undefined)
-
   await t.test('managed turns automatically recall only their own on-demand memories', async () => {
     const pending = await host.runTool(agentA.session, 'memory', { action: 'add', target: 'memory',
       content: '紫色信标表示进入检查流程', on_demand: true, scope: 'profile' })
@@ -1467,13 +1313,13 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
     assert.equal((await response.json()).values[key], enabled)
   }
   const initial = await state()
-  assert.equal(Object.keys(initial.values).length, 19)
+  assert.equal(Object.keys(initial.values).length, 17)
   assert.equal(initial.values.cleanupWorkspaceMemory, true)
   await toggle('cleanupWorkspaceMemory', false)
   assert.equal(featureSettings(host.dir, {}).enabled('cleanupWorkspaceMemory'), false)
   await toggle('cleanupWorkspaceMemory', true)
   assert.equal(initial.cacheOptions.previewThreshold, 6000)
-  for (const key of ['cacheWebPreview', 'cacheTextPreview']) {
+  for (const key of ['scheduleIm', 'kanbanDirectIm', 'cacheWebPreview', 'cacheTextPreview']) {
     assert.equal(Object.hasOwn(initial.values, key), false)
     assert.equal((await host.request('settings', { key, enabled: true })).status, 400)
   }
@@ -1516,7 +1362,10 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
   assert.equal(host.hasRoute('agents'), true)
   assert.equal(host.hasRoute('agent-im'), false)
   assert.equal(Object.hasOwn(initial.values, 'agentIm'), false)
-  assert.equal(initial.values.scheduleIm, true)
+  for (const key of ['scheduleIm', 'kanbanDirectIm']) {
+    assert.equal(initial.values[key], undefined)
+    assert.equal((await host.request('settings', { key, enabled: true })).status, 400)
+  }
   assert.equal(initial.values.kanban, false)
   assert.equal(initial.values.kanbanAutoDispatch, false)
   assert.deepEqual(await (await host.request('kanban')).json(), { enabled: false })
@@ -1553,8 +1402,6 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
   await toggle('skillReviewEnabled', true)
   assert.equal((await (await host.request('approvals')).json()).review.enabled, false)
   assert.equal((await (await host.request('skills')).json()).review.enabled, true)
-  await toggle('scheduleIm', false)
-  assert.equal(scheduleImEnabled(host.dir), false)
   assert.equal(Object.hasOwn(initial.values, 'trainingExport'), false)
   assert.equal((await host.request('settings', { key: 'trainingExport', enabled: true })).status, 400)
   assert.equal(host.hasRoute('training'), false)

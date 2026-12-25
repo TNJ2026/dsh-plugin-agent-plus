@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { observeDelegation, promptDigest } from '../lib/agent-delegation.js'
 import { readDurableSessionEvents } from '../lib/session-observation.js'
-import { scheduleImEnabled } from '../lib/feature-settings.js'
 
 const receiptStatus = z.enum(['unknown', 'sent', 'failed', 'skipped', 'expired'])
 const spec = {
@@ -40,7 +39,7 @@ export function observeSchedule(events, id, run) {
   return observeDelegation(inputs, messageId, promptDigest(text), entry => entry.id)
 }
 
-export async function nativeResults(ctx, dir, publishers, state) {
+export async function nativeResults(ctx, publishers, state) {
   const lifetime = new AbortController()
   const domain = await ctx.storageDomain.open(spec)
   const receipts = domain.table('receipts')
@@ -82,8 +81,7 @@ export async function nativeResults(ctx, dir, publishers, state) {
       pending.delete(op)
       if (status === 'expired') publisher.expire?.(op)
     }
-    if (publishers.get(id) !== publisher ||
-        ((!publisher.channel || publisher.channel === 'im') && !scheduleImEnabled(dir, Date.parse(run.deliveredAt)))) return skip()
+    if (publishers.get(id) !== publisher) return skip()
     const expired = () => Date.now() - Date.parse(run.deliveredAt) > day
     let events
     try {
@@ -105,12 +103,12 @@ export async function nativeResults(ctx, dir, publishers, state) {
     if (failed ? !['always', 'failure'].includes(publisher.condition) : publisher.condition === 'failure') return skip()
     if (publishers.get(id) !== publisher) return skip()
     const body = failed ? '自动化任务 ' + id + ' 执行未完成。' : result.reply
-    // Claim before calling IM. A crash or transport exception leaves an uncertain
+    // Claim before publishing. A crash or transport exception leaves an uncertain
     // receipt and must never cause automatic replay.
     await remember(op, 'unknown')
     pending.delete(op)
     if (lifetime.signal.aborted) return
-    const status = publisher.deliver ? await publisher.deliver(body, op, lifetime.signal) : await publisher.send(body, op)
+    const status = await publisher.deliver(body, op, lifetime.signal)
     await remember(op, status)
   }
   function wake(changed = false) {
@@ -128,7 +126,7 @@ export async function nativeResults(ctx, dir, publishers, state) {
         try { await check(op, entry) }
         catch {
           if (++entry.attempts >= 5) pending.delete(op)
-          ctx.logger.warn('无法确认自动化任务的 IM 投递状态。')
+          ctx.logger.warn('无法确认自动化任务的投递状态。')
         }
       }
     })().catch(() => ctx.logger.warn('读取自动化投递记录失败。')).finally(() => {

@@ -13,11 +13,11 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./personal-preset": "./lib/personal-preset.js",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
-    "!lib/managed-agent-im.js",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",

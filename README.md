@@ -67,7 +67,7 @@ The Personal Assistant preset automatically adds three sections to the initial s
 | User | Your background and preferences | `personal-context/USER.md` |
 | Memory | Facts to include in each new chat | `personal-context/MEMORY.md` |
 
-Personal Assistant includes the tools from DSH 0.2.2-rc.5 Standard mode, including web search, page retrieval, file access, terminal commands, and subagents. Availability depends on the model, host permissions, and runtime.
+Personal Assistant reads the active DSH profile's Standard preset when the host starts. After a DSH upgrade and restart, changes to Standard tools and their configuration carry over automatically. Personal Assistant adds its own persona, personal context, memory, and other Agent Plus features. Tool availability depends on the model, host permissions, and runtime.
 
 Edit the three files in **Settings → Agent Plus → Personal Context**. Switching tabs preserves drafts. The editors share the height of the longest entry, and **Save** writes only the selected tab.
 
@@ -150,7 +150,7 @@ Open **Agents** (智能体) in the sidebar. Use the Archived filter to restore o
 | Detail tab | What you can do |
 | --- | --- |
 | Basic info (基本信息) | Edit the name, avatar, description, role prompt and model. Enable, disable, duplicate or archive an agent. |
-| Tool settings (工具设置) | Restrict tools, skill calls and MCP services, and configure IM delivery destinations. Open the primary session to discover additional tools. |
+| Tool settings (工具设置) | Restrict tools, skill calls and MCP services. Open the primary session to discover additional tools. |
 | Memory (记忆) | Manage global and workspace entries for this agent. |
 
 A duplicate inherits configuration and starts with full CLI native access. Archiving disables the agent and preserves tasks. Restored agents start disabled. Before deleting, archive the agent and pause or move active tasks. Local memory files and historical sessions remain on disk. These sessions cannot continue running.
@@ -160,20 +160,6 @@ DSH tool restrictions apply to the agent’s primary and task conversations and 
 Codex, Claude Code and Antigravity default to `full` native access for new, duplicated and previously unconfigured agents. Previously saved `restricted` settings continue to apply. To restrict native tools for an agent, turn off **允许 CLI 原生全权限** in its settings and save. Full CLI tools can use the local CLI configuration and act beyond DSH tool switches or bridge approvals. The DSH tool bridge remains available and bridged calls remain subject to session permissions and approvals. The agent’s policy also applies to task and delegation conversations, worktrees and subagents. It is read again for each request. Changing the policy starts a new CLI thread on the next request while keeping the visible DSH conversation. Actions already taken by the CLI still stand.
 
 The agent list shows running and queued conversations and active subagents. Manage schedules in DSH’s **Automation** (自动化任务) page.
-
-### Send to Lark from ordinary chats
-
-In a regular DSH workspace chat, ask your current model to “List the writable Lark chats, distinguishing private and group chats. Do not send anything yet.” You can then ask it to “Send the summary to the authorized Lark group once.”
-
-`agent_im_targets` lists writable Lark bindings in the current DSH profile with their `chatTypes`. `agent_im_send` rechecks authorization at send time. Only a single direct chat can be selected implicitly. Group messages require an explicit destination. Ask the user to clarify ambiguous recipients and check the chat before retrying an unknown receipt.
-
-Selecting a managed agent keeps its own target allowlist in effect. Sending a message in this turn does not subscribe the chat to future board events.
-
-### Agent IM delivery
-
-Enable DSH's native IM service and connect a bot. In **智能体 → 工具设置 → IM 投递**, select authorized chats or enter one `bot ID|chat ID` per line and save. Each agent can authorize up to 20 destinations. Removing a destination, disabling the agent, or disabling the IM sending tool stops further sending. Duplicated agents require fresh authorization.
-
-Within an agent conversation, ask the assistant to discover available destinations with `agent_im_targets` and send the specified message with `agent_im_send`. It can omit the destination when exactly one is authorized. The tools work in primary and task conversations and when the agent is selected in a regular chat. They recheck DSH authorization before sending. Subagents do not inherit the delivery grant. Delivery reports distinguish sent, failed and unknown outcomes.
 
 ### Choose a model
 
@@ -306,23 +292,21 @@ The default prompt limit is 64,000 characters per dispatch. `kanban_show` return
 
 Choose **管理看板** beside the board selector to rename, archive, restore or delete the current board. Archived boards appear under **已归档看板**. Archiving pauses task creation and automatic dispatch while existing runs continue. Restoring a board resumes dispatch for eligible tasks.
 
-To confirm deletion, type the current board name. This permanently removes all tasks (including archived tasks), dependencies, comments, notifications and board history. Execution sessions, workspace files, ownership records and operation receipts remain. The default board cannot be deleted. Active runs, unsettled reviews and pending verification must be resolved before deletion.
+To confirm deletion, type the current board name. This permanently removes all tasks (including archived tasks), dependencies, comments and board history. Execution sessions, workspace files, ownership records and operation receipts remain. The default board cannot be deleted. Active runs, unsettled reviews and pending verification must be resolved before deletion.
 
 Create and switch boards in the board header. Existing tasks belong to the default board. Outside a run, managed sessions can choose a board from `kanban_list`’s `boards` and pass `boardId` to tools. Omitting it selects the default board. Active runs stay on their original board across restarts. Dependencies cannot cross boards. Boards share per-agent capacity, credentials and filesystem access.
 
 - **Git worktrees.** Select a worktree when creating a task. DSH starts each attempt on a separate branch from the assignee's repository HEAD. Uncommitted changes stay behind. Normal completion keeps the branch and directory. Task details show both. Archiving the execution session, including during a stop, follows DSH's retention policy. The option requires the DSH worktree service. Setup failure blocks the task.
 - **Files.** Upload up to four attachments of 2 MiB each when creating a task. The dispatch prompt includes their paths. The `artifacts` argument to `kanban_complete` accepts up to 12 relative file paths inside the workspace or run worktree, up to 32 MiB total. Copies live in the profile's `personal-context/kanban-files` directory and can be downloaded from task details. Symlinks and paths outside the workspace are rejected.
 - **Agent review.** Choose a reviewer to create an independent task for each submission. Its summary becomes a comment on the matching submission. Late feedback stays on the review task. Users decide whether to approve or return the work.
-- **IM notifications.** Choose an authorized DSH chat under **Manage board → Default notification target** (管理看板 → 默认通知目标) and save. Only new tasks inherit the setting. In **消息通知**, select a different chat or choose **不通知**. Completion, blocking and review requests send the task title, status and ID. Delivery rechecks permissions and avoids retrying an uncertain receipt.
-- **Agent notification settings.** Pass an `id` from `kanban_list`’s `notificationTargets` as `notifyTarget` in `kanban_create`. Managed agents can select only their own authorized targets. Pass `null` to opt out or omit the field to inherit the board default. Without a board default, verified private chat requests can still notify the originating chat when **看板私聊通知** is enabled.
 
 ## Scheduled tasks
 
-In DSH 0.3.0-rc.4, select an existing task in Automation and open **消息投递** to view the current execution location and configure an optional IM, local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
+In DSH 0.3.0-rc.4, select an existing task in Automation and open **消息投递** to view the current execution location and configure an optional local file or macOS notification destination for an existing task. Native tasks still run in DSH conversations. See [delivery options](docs/automation.md).
 
-On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler and the same IM routes configured for the profile. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
+On DSH 0.3.0-alpha.1 and 0.3.0-rc.1, Agent Plus uses the native scheduler for local result delivery. Only new deliveries observed while the bridge is running are eligible. A single task must match its saved prompt and finish within an hour. Mixed turns, multi-task batches and edited inputs are skipped. Results are limited to 8,000 characters. Disabled or uncertain deliveries are never automatically replayed. The script runner and enhanced scheduling UI remain exclusive to 0.2.3-alpha.4.
 
-On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, and links. You can configure approved Bash scripts that run without a model and send conversation task results to IM. See [scheduled task runs](docs/automation.md) for configuration.
+On **DSH 0.2.3-alpha.4**, the existing schedule page gains run status, results, and links. You can configure approved Bash scripts that run without a model. See [scheduled task runs](docs/automation.md) for configuration.
 
 ## Skills and tools
 
@@ -410,8 +394,8 @@ Open **Settings → Agent Plus** or the Agent Plus details page in the plugin li
 | --- | --- | --- |
 | [Memory and review](#personal-assistant-and-memory) | Memory search, in-chat proposals, background review, early review after corrections | Memory search works independently of the Memory snapshot. |
 | [Skills and tools](#skills-and-tools) | Manual learning with `/learn`, background skill generation, on-demand tool loading | Choose how the assistant learns workflows and discovers tools. |
-| Collaboration and messaging | Kanban, Kanban direct-message notifications, automatic dispatch, agent delegation, scheduled IM delivery | Submitted delegations can still return results. Scheduled tasks continue to run when IM delivery is off. On supported hosts, you can retry failed deliveries after turning it back on. |
+| Collaboration and messaging | Kanban, automatic dispatch, agent delegation | Submitted delegations can still return results. |
 
-Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns. Scheduled IM delivery requires an authorized bot and a configured task destination.
+Turning off background review stops new requests. Requests already in progress can finish, and manual approvals remain available. When you turn review back on, it starts with new turns.
 
 Switches are stored in `personal-context/agent-plus.json` under the current profile. On-demand tool loading stores the profile default and session overrides separately. Saved choices override YAML defaults. Configure request limits and tool patterns in `cordis.patch.yml`.

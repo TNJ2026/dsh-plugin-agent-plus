@@ -201,7 +201,7 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   const switchFor = title => switches.find(input => (input.getAttribute('aria-label') ||
     document.getElementById(input.getAttribute('aria-labelledby')).textContent) === title)
   const isChecked = title => switchFor(title).checked ?? switchFor(title).getAttribute('aria-checked') === 'true'
-  assert.equal(switches.length, 13)
+  assert.equal(switches.length, 11)
   assert.equal(mount.querySelector('section[aria-label="数据导出"]'), null)
   assert.equal(switchFor('网页训练数据导出'), undefined)
   assert.equal(mount.querySelector('section[aria-label="提示词缓存"]'), null)
@@ -453,7 +453,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   } }
   const item = { id: 'one', name: '研究助手', role: '市场动态', enabled: true, version: 1, chatSearch: false, primarySearch: true,
     agentPreset: 'dsh-personal-chat', workspaceId: 'demo', model: null, drafts: [], tasks: [], auxiliarySessions: [],
-    imAvailable: true, imTargets: [], availableImTargets: ['lark:test|chat-a'] }
+    }
   const catalog = { cliModels: { 'agent-plus-claude': [], 'agent-plus-antigravity': [], 'agent-plus-codex': [{ id: 'cached', name: 'Cached Codex' }] }, items: [item, { ...item, name: '日报助手', enabled: false, id: 'two' }],
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
@@ -525,7 +525,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     if (change.action === 'statuses') return Response.json({ one: { children: 2 } })
     if (change.action === 'directory') return Response.json({ items: [{ ...item, primary: 'fixed', auxiliary: ['aux'] }] })
     calls.push(change)
-    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model, nativeAccess: change.nativeAccess, imTargets: change.imTargets })
+    if (change.action === 'edit') Object.assign(item, { role: change.role, model: change.model, nativeAccess: change.nativeAccess })
     return Response.json(item)
   }
   new Function('window', 'document', 'fetch', readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'))(window, document, fetch)
@@ -719,13 +719,6 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.equal(detailNavigation.dataset.scrolled, 'false')
   assert.equal(detailBody.scrollTop, 0)
   assert.match(mount.textContent, /当前对话的联网搜索服务尚未就绪/)
-  const imTarget = () => mount.querySelector('textarea[aria-label="授权的 IM 投递目标"]')
-  const imSelect = [...mount.querySelectorAll('label')].find(label => label.textContent.startsWith('添加已授权的聊天')).control
-  await React.act(async () => {
-    imSelect.value = 'lark:test|chat-a'
-    imSelect.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
-  assert.equal(imTarget().value, 'lark:test|chat-a')
   const checkbox = [...mount.querySelectorAll('label')].find(el => el.textContent === 'Bash 终端').querySelector('input')
   await React.act(async () => checkbox.click())
   await click('记忆')
@@ -832,7 +825,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     effort.dispatchEvent(new window.Event('change', { bubbles: true }))
   })
   await click('保存')
-  assert.deepEqual(calls.find(entry => entry.action === 'edit').imTargets, ['lark:test|chat-a'])
+  assert.equal('imTargets' in calls.find(entry => entry.action === 'edit'), false)
   assert.deepEqual(calls.find(entry => entry.action === 'edit').model, { provider: 'b', model: 'pro', reasoningEffort: 'high' })
   assert.equal(calls.find(entry => entry.action === 'edit').role, '行业动态')
   assert.equal(calls.find(entry => entry.action === 'edit').avatar, 'svg:review')
@@ -911,7 +904,7 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.match(mount.textContent, /归档测试记忆/)
   await React.act(async () => root.render(React.createElement(settingsPage)))
   assert.doesNotMatch(mount.textContent, /智能体 IM 私聊/)
-  assert.match(mount.textContent, /定时任务 IM 投递/)
+  assert.doesNotMatch(mount.textContent, /定时任务 IM 投递|看板私聊通知/)
   assert.equal(mount.querySelector('.ap-delivery'), null)
   const overlay = slots.get('shell.overlay')
   await React.act(async () => root.render(React.createElement(React.Fragment, null,
@@ -991,8 +984,8 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     await click('结果投递')
     assert.equal(panel.querySelector('[role=menuitem][aria-checked=true]').textContent, '仅 DSH 对话')
     assert.doesNotMatch(panel.textContent, /系统通知/)
-    await click('Lark / 其他 IM')
-    await fill('.ap-delivery [data-host-input]', 'demo|room')
+    assert.doesNotMatch(mount.textContent, /其他 IM/)
+    await click('本地文本文件')
     const toggle = panel.querySelector('[role=switch]')
     assert.equal(toggle.getAttribute('aria-checked'), 'true')
     await React.act(async () => toggle.click())
@@ -1002,10 +995,9 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     assert.match(panel.querySelector('[role=dialog]').textContent, /放弃修改/)
     await React.act(async () => panel.querySelector('[data-modal-autofocus]').click())
     assert.equal(calls.length, beforeRefresh)
-    assert.equal(panel.querySelector('[data-host-input]').value, 'demo|room')
+    assert.equal(panel.querySelector('[data-host-input]'), null)
     assert.equal(panel.querySelector('[data-tone=warning]').textContent, '已超时，未发送')
-    await click('结果投递')
-    await click('本地文本文件')
+    await React.act(async () => toggle.click())
     await click('投递条件')
     await click('成功且内容变化')
     assert.equal(panel.querySelectorAll('[aria-haspopup=menu][aria-expanded=false]').length, 2)

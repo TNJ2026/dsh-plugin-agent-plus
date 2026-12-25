@@ -140,7 +140,7 @@ test('P2-020/021/023 restart recovers long-running results, expires unresolved r
     ['stale', { status: 'sent', at: now - 8 * day }]])
   const sent = []
   const publishers = new Map([['task', { from: new Date(now - 3 * day).toISOString(), channel: 'file',
-    send: async (body, op) => { assert.equal(receipts.get(op).status, 'unknown'); sent.push(body); return 'sent' } }]])
+    deliver: async (body, op) => { assert.equal(receipts.get(op).status, 'unknown'); sent.push(body); return 'sent' } }]])
   const ctx = {
     on: () => () => {}, logger: { warn: assert.fail },
     schedule: { history: async () => ({ records: [...runs] }) },
@@ -154,7 +154,7 @@ test('P2-020/021/023 restart recovers long-running results, expires unresolved r
     }) }) },
   }
   const state = {}
-  const close = await nativeResults(ctx, dir, publishers, state)
+  const close = await nativeResults(ctx, publishers, state)
   assert.deepEqual(state.publication('task', 'expired'), { status: 'expired' })
   assert.deepEqual(state.publication('task', 'unreadable'), { status: 'expired' })
   assert.deepEqual(state.publication('task', 'old-complete'), { status: 'sent' })
@@ -165,7 +165,7 @@ test('P2-020/021/023 restart recovers long-running results, expires unresolved r
   await close()
   events.set('later', runEvents(completedLater, true))
   for (let i = 0; i < 2; i++) {
-    const close = await nativeResults(ctx, dir, publishers, state)
+    const close = await nativeResults(ctx, publishers, state)
     assert.deepEqual(state.publication('task', 'later'), { status: 'sent' })
     await close()
   }
@@ -177,7 +177,7 @@ test('P2-022 file and notification failures retain retryable content', async t =
   let fail = true
   const { deliveryManager } = await import('../automation/delivery.js')
   const publishers = new Map()
-  const manager = deliveryManager({ get: () => undefined }, dir, [], publishers, async () => {
+  const manager = deliveryManager({ get: () => undefined }, dir, publishers, async () => {
     if (fail) throw new Error('notification unavailable')
   })
   const signal = new AbortController().signal

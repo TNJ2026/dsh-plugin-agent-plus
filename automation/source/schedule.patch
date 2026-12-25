@@ -220,24 +220,6 @@ diff --git a/docs/config-catalog.md b/docs/config-catalog.md
 index 6a9e548f5f..fec03e6fba 100644
 --- a/docs/config-catalog.md
 +++ b/docs/config-catalog.md
-@@ -2523,6 +2523,17 @@ export interface TlsConfig {
-  * value with the field defaults lives in `config.ts`.
-  */
- export interface ImConfig {
-+  /** Optional Schedule task routes. Each sends successful saved previews from its activation time. */
-+  scheduleResults?: {
-+    /** Schedule task identity shown in the automation catalog. */
-+    readonly taskId: string
-+    /** Mounted IM bot key of the destination. */
-+    readonly bot: string
-+    /** Platform identifier of a chat already admitted by the bot. */
-+    readonly chat: string
-+    /** Earliest eligible inbox acknowledgement, as a UTC ISO instant with milliseconds. */
-+    readonly from: string
-+  }[]
-   /** Minimum age before settled records may expire, ms. */
-   retentionMs: number
-   /** Maximum retained message records per chat. */
 @@ -3986,12 +3997,14 @@ export interface Config {
  
  ## `@deepseek-ai/dsh-schedule`
@@ -282,24 +264,6 @@ diff --git a/docs/config-catalog.zh.md b/docs/config-catalog.zh.md
 index be19e39bfd..7ba4844794 100644
 --- a/docs/config-catalog.zh.md
 +++ b/docs/config-catalog.zh.md
-@@ -2525,6 +2525,17 @@ export interface TlsConfig {
-  * value with the field defaults lives in `config.ts`.
-  */
- export interface ImConfig {
-+  /** Optional Schedule task routes. Each sends successful saved previews from its activation time. */
-+  scheduleResults?: {
-+    /** Schedule task identity shown in the automation catalog. */
-+    readonly taskId: string
-+    /** Mounted IM bot key of the destination. */
-+    readonly bot: string
-+    /** Platform identifier of a chat already admitted by the bot. */
-+    readonly chat: string
-+    /** Earliest eligible inbox acknowledgement, as a UTC ISO instant with milliseconds. */
-+    readonly from: string
-+  }[]
-   /** Minimum age before settled records may expire, ms. */
-   retentionMs: number
-   /** Maximum retained message records per chat. */
 @@ -3988,12 +3999,14 @@ export interface Config {
  
  ## `@deepseek-ai/dsh-schedule`
@@ -677,20 +641,18 @@ diff --git a/docs/user/guide/schedule.md b/docs/user/guide/schedule.md
 index 31bb568e31..4cd2fe9277 100644
 --- a/docs/user/guide/schedule.md
 +++ b/docs/user/guide/schedule.md
-@@ -42,7 +42,11 @@ The Session header clock, row mark, and hover list show active tasks with that S
+@@ -42,7 +42,9 @@ The Session header clock, row mark, and hover list show active tasks with that S
  
  Select a task to open its details. Rules shows the task name, Next run with its local and relative time or the status of a paused or ended task, the instruction, Repeat, and Run in, which shows Current linked conversation for a task that delivers to an existing conversation. The bottom of the details shows Linked session, or Latest run conversation for a task that creates a new conversation for every run. Its button opens that conversation when the Session is available and unarchived, and is disabled otherwise; before the first run creates the conversation, the entry shows Pending creation. For a task that delivers to an existing conversation, Rules states when that conversation is archived, unavailable, or still loading. The task details and deletion remain available even when a conversation cannot open. Browsing tasks does not unarchive Sessions.
  
 -Choose Records to load the newest 20 saved records. Each record shows the occurrence time in the zone of the task's rule (the browser's zone when the rule names none), a button that opens the conversation that received the delivery when that conversation is available, and the saved instruction; Expand shows a long instruction in full. Records without a saved instruction never show the current instruction in its place. Load more adds the next page. Records follow newest-first saved order even if the clock moves backward; they do not describe model execution results. Left/Right arrows and Home/End switch the focused tabs.
-+To send completed response previews to a chat, configure a destination in the [IM bundle](../../../packages/experimental/im-bundle/README.md#use-this-package). The run record shows the send outcome separately. Retry delivery appears after a confirmed failure and uses the saved preview. An unknown outcome needs to be checked in the destination chat.
-+
 +Choose Script in the task's Run in menu, then select an approved script. The menu offers scripts when the Host has a configured binding and the required providers. Script runs have no conversation. Records shows the exit code when available, retained output, and whether the run completed, failed, or was interrupted. [Host script configuration](../../../packages/schedule/schedule/README.md#approved-script-tasks).
 +
 +Choose Records to load the newest 20 saved records. Each record shows the occurrence time in the zone of the task's rule (the browser's zone when the rule names none), a button that opens the conversation that received the delivery when that conversation is available, and the saved instruction; Expand shows a long instruction in full. Records without a saved instruction never show the current instruction in its place. Load more adds the next page. Records follow newest-first saved order even if the clock moves backward. Each record shows the execution state and, when available, a response or error preview. Web links in a completed reply preview are clickable. Open the linked Session for the full turn. Left/Right arrows and Home/End switch the focused tabs.
  
  An empty record view means a successful query returned no saved records. Loading, request failure, a missing task, and an invalid older-record cursor have separate messages. Use Retry after a failed request or missing-task response; use Refresh after an invalid cursor to reload the newest page. Previously loaded records may remain visible with a warning while a request fails. A new latest delivery refreshes the newest page. Late responses for a task or view you have left do not replace the current view.
  
-@@ -81,7 +85,7 @@ Reminders remain stored when their Session is not open. While the Host runs, it
+@@ -81,7 +83,7 @@ Reminders remain stored when their Session is not open. While the Host runs, it
  
  A repeat rule in an IANA zone follows local wall time: it skips a local time that does not exist and uses the earlier instant of a repeated local time. Existing tasks keep their timing until you save a new rule: a fixed-rate reminder stays aligned to its creation time, and a daily, weekly, or cron reminder follows its saved local times in its IANA zone. The browser supplies its zone for interpreting natural-language requests; naming a zone explicitly avoids ambiguity. The Automation tasks page shows every next run as a browser-zone clock, and the frequency text names a rule's zone when it differs from the browser's zone; a rule that names no zone uses the browser's zone.
  
@@ -703,20 +665,18 @@ diff --git a/docs/user/guide/schedule.zh.md b/docs/user/guide/schedule.zh.md
 index 5e8401c404..dc54eec25d 100644
 --- a/docs/user/guide/schedule.zh.md
 +++ b/docs/user/guide/schedule.zh.md
-@@ -42,7 +42,11 @@ Session 的页头时钟、行标识和悬浮列表只显示以该 Session 为固
+@@ -42,7 +42,9 @@ Session 的页头时钟、行标识和悬浮列表只显示以该 Session 为固
  
  选择任务打开其详情。“规则”显示任务名称、“下次运行”及其本地时间和相对时间（已暂停或已结束的任务显示其状态）、指令、“重复”和“执行位置”；投递到现有对话的任务，“执行位置”显示“当前关联对话”。详情底部显示“关联会话”；对于每次运行都新建对话的任务，显示“最近运行对话”。其按钮在 Session 可用且未归档时打开该对话，否则禁用；首次运行创建对话之前，该条目显示“待创建”。对于投递到现有对话的任务，“规则”会说明该对话已归档、不可用或仍在加载。即使对话无法打开，任务详情与删除操作仍然可用。浏览任务不会取消 Session 归档。
  
 -选择“任务运行记录”加载最新的 20 条已保存记录。每条记录显示任务规则所用时区下的发生时间（规则未指定时区时为浏览器时区）、一个在接收该投递的对话可用时打开它的按钮，以及保存过的指令；“展开”完整显示较长的指令。没有保存指令的记录不会用当前指令顶替。“加载更多”增加下一页。记录按保存顺序从新到旧排列，即使时钟回拨也不改变顺序；它们不描述模型执行结果。左右方向键和 Home/End 可切换已聚焦的页签。
-+要把完成的回复摘要发送到聊天中，请按 [IM 组合包](../../../packages/experimental/im-bundle/README.zh.md#use-this-package)配置目标。运行记录单独显示发送结果。确认失败后可选择“重试投递”，重新发送保存的摘要。投递结果未知时，请先到目标聊天核实。
-+
 +在任务的“执行位置”菜单中选择“脚本”，再选择已授权脚本。宿主具有配置好的脚本及所需执行组件时，该选项才会出现。脚本运行不创建会话。任务运行记录提供退出码（如有）、保留的输出和运行完成、失败或中断状态。[宿主脚本配置](../../../packages/schedule/schedule/README.zh.md#approved-script-tasks)。
 +
 +选择“任务运行记录”加载最新的 20 条已保存记录。每条记录显示任务规则所用时区下的发生时间（规则未指定时区时为浏览器时区）、一个在接收该投递的对话可用时打开它的按钮，以及保存过的指令；“展开”完整显示较长的指令。没有保存指令的记录不会用当前指令顶替。“加载更多”增加下一页。记录按保存顺序从新到旧排列，即使时钟回拨也不改变顺序。每条记录显示运行状态，有可用内容时也会显示回复或错误摘要。可直接点击已完成回复摘要里的网页链接。打开关联 Session 可查看完整轮次。左右方向键和 Home/End 可切换已聚焦的页签。
  
  记录空态表示查询成功且没有返回已保存记录。加载中、请求失败、任务不存在和较早记录游标无效分别显示不同提示。请求失败或返回任务不存在时，使用“重试”；游标无效时，使用“刷新”重新加载最新一页。请求失败时，此前加载的记录可能仍会显示，并附有警告。新的最近一次投递会刷新最新一页。离开任务或视图后才到达的响应不会替换当前视图。
  
-@@ -81,7 +85,7 @@ Session 未打开时，提醒仍然保存。宿主运行期间，在提醒到期
+@@ -81,7 +83,7 @@ Session 未打开时，提醒仍然保存。宿主运行期间，在提醒到期
  
  IANA 时区下的重复规则遵循本地钟表时间：跳过不存在的本地时间，重复出现的本地时间取较早的时刻。已有任务在你保存新规则之前保留其时间规则：固定速率提醒保持与创建时间对齐，每日、每周或 cron 提醒遵循其 IANA 时区下保存的本地时间。浏览器提供其时区来解释自然语言请求；显式指定时区可以避免歧义。自动化任务页面把每个下次运行时间显示为浏览器时区的钟点；规则的时区与浏览器时区不同时，频率文本会标出该时区；未指定时区的规则使用浏览器时区。
  
@@ -1745,275 +1705,6 @@ index 71a89bf11c..e5bf174872 100644
      await act(async () => {
        if (outcome === 'success') pending.resolve({ ok: true, value: {
          id: ended.id, records: [delivery], earlierRecordsUnavailable: true,
-diff --git a/packages/experimental/im-bundle/README.i18n.yaml b/packages/experimental/im-bundle/README.i18n.yaml
-index 381df9b46e..1e0593ea42 100644
---- a/packages/experimental/im-bundle/README.i18n.yaml
-+++ b/packages/experimental/im-bundle/README.i18n.yaml
-@@ -21,8 +21,8 @@
-   en: 648d4fcf8f5bc2d1
-   zh: c7e34c440b4fb13f
- /deepseek-ai-dsh-im-bundle/use-this-package/converse-in-a-chat:
--  en: f562d56347e5ea28
--  zh: 8dda26fc8f3bbffa
-+  en: 07cef928e54d7d4a
-+  zh: a048802e8ee1d568
- /deepseek-ai-dsh-im-bundle/understand-the-implementation:
-   en: bdb5dc21d476078c
-   zh: 6861190ec658f512
-diff --git a/packages/experimental/im-bundle/README.md b/packages/experimental/im-bundle/README.md
-index 34b3fc85d5..5681fbd8ea 100644
---- a/packages/experimental/im-bundle/README.md
-+++ b/packages/experimental/im-bundle/README.md
-@@ -37,6 +37,8 @@ A bot's `access` decides which chats and senders it admits, whether hosted sessi
- 
- Each message delivered to a dispatcher session carries an `<im-chat key="…" />` header naming its chat, and the session answers in that chat with `im_reply` or `im_send`. The session publishes nothing else: no turn renderer is mounted, so a user sees an answer only when the agent calls `im_send`, `im_reply`, or `im_send_file`. `delivery: steer` (the default) delivers messages that arrive during a running turn into that turn's next step, `followup` queues a new turn, and `inject` adds context without waking an idle session. Users in the chat can send `/stop` to cancel the running turn, `/clear` or `/new` to reset the session from its home chat, `/status` to inspect session state, `/help` to list commands, and `/compact` to compact the session history (all handled by [`session-commands`](../im-session-commands/README.md)).
- 
-+To send completed automation results to an admitted chat, add entries to `im.config.scheduleResults` in the profile patch. Each entry takes `taskId`, the IM `bot` and `chat` identifiers, and an inclusive UTC start instant `from` such as `2026-12-11T00:00:00.000Z`. Only replies attributable to one scheduled occurrence are sent. The task records page shows delivery status and allows retrying confirmed failures to the same destination. Verify an unknown outcome in the chat before sending separately.
-+
- Keep `$DSH_HOME` on persistent storage across restarts so Session logs, bot records and the `im_*` storage domains recover together. The profile's sandbox and approval policies apply to every dispatcher session; an approval request waits for the profile's own approval surface. When the `im` row activates, it recovers pending deliveries from its storage domains before it admits new messages. Disposing the profile shuts down the adapters, agents, and storage domains.
- 
- -----
-diff --git a/packages/experimental/im-bundle/README.zh.md b/packages/experimental/im-bundle/README.zh.md
-index 5b61dfb0ca..3578bcb8ea 100644
---- a/packages/experimental/im-bundle/README.zh.md
-+++ b/packages/experimental/im-bundle/README.zh.md
-@@ -37,6 +37,8 @@ kind: "package-bundle"
- 
- 每条投递到分派会话的消息都附带标明来源聊天的 `<im-chat key="…" />` 头部，会话通过 `im_reply` 或 `im_send` 在该聊天中作答。会话不会发布其他内容：由于没有挂载轮次渲染器，只有 agent 调用 `im_send`、`im_reply` 或 `im_send_file` 时用户才会看到回答。默认的 `delivery: steer` 会将轮次运行期间收到的新消息在下一步注入当前轮次，`followup` 会排队启动新轮次，`inject` 仅添加上下文而不唤醒空闲会话。聊天成员可发送 `/stop` 停止当前轮次，在会话的 home 聊天中发送 `/clear` 或 `/new` 重置会话，发送 `/status` 查看会话状态，发送 `/help` 列出可用命令，发送 `/compact` 压缩会话历史（均由 [`session-commands`](../im-session-commands/README.zh.md) 处理）。
- 
-+要将自动化任务的完成结果发往已获准的聊天，在配置档案补丁的 `im.config.scheduleResults` 中添加条目。填写 `taskId`、IM 的 `bot` 和 `chat` 标识，以及包含起点的 UTC 时间 `from`，例如 `2026-12-11T00:00:00.000Z`。仅发送可归属于单次任务的回复。任务运行记录显示投递状态，确认失败后可向原目标重试。结果未知时，先到目标聊天核实。
-+
- 重启时请把 `$DSH_HOME` 保持在持久存储上，使会话日志、机器人记录与 `im_*` 存储域能够一致恢复。每个分派会话都沿用该 profile 的沙箱与审批策略；审批请求由该 profile 自身的审批界面处理。`im` 条目激活时，会先从存储域恢复待处理的投递，再接纳新消息。释放该 profile 时会关闭适配器连接、活动 agent 与存储域。
- 
- -----
-diff --git a/packages/experimental/im/package.json b/packages/experimental/im/package.json
-index 3db83cb7b2..0e2a016f3b 100644
---- a/packages/experimental/im/package.json
-+++ b/packages/experimental/im/package.json
-@@ -48,6 +48,7 @@
-     "@deepseek-ai/dsh-working-directory": "workspace:*"
-   },
-   "devDependencies": {
-+    "@deepseek-ai/dsh-schedule": "workspace:*",
-     "@deepseek-ai/cordis": "workspace:~",
-     "@deepseek-ai/cordis-plugin-im-core": "workspace:~",
-     "@deepseek-ai/dsh-agent": "workspace:*",
-diff --git a/packages/experimental/im/src/api.ts b/packages/experimental/im/src/api.ts
-index 0f552bdfac..7060865463 100644
---- a/packages/experimental/im/src/api.ts
-+++ b/packages/experimental/im/src/api.ts
-@@ -397,6 +397,17 @@ export interface ImSources {
-  * value with the field defaults lives in `config.ts`.
-  */
- export interface ImConfig {
-+  /** Optional Schedule task routes. Each sends successful saved previews from its activation time. */
-+  scheduleResults?: {
-+    /** Schedule task identity shown in the automation catalog. */
-+    readonly taskId: string
-+    /** Mounted IM bot key of the destination. */
-+    readonly bot: string
-+    /** Platform identifier of a chat already admitted by the bot. */
-+    readonly chat: string
-+    /** Earliest eligible inbox acknowledgement, as a UTC ISO instant with milliseconds. */
-+    readonly from: string
-+  }[]
-   /** Minimum age before settled records may expire, ms. */
-   retentionMs: number
-   /** Maximum retained message records per chat. */
-diff --git a/packages/experimental/im/src/config.ts b/packages/experimental/im/src/config.ts
-index 4b7bcdd12e..5effba510d 100644
---- a/packages/experimental/im/src/config.ts
-+++ b/packages/experimental/im/src/config.ts
-@@ -42,6 +42,12 @@ export const SourceConfig = z.object({
- 
- /** Validated operator configuration. */
- export const Config = z.object({
-+  scheduleResults: z.array(z.object({
-+    taskId: z.string().required(),
-+    bot: z.string().required(),
-+    chat: z.string().required(),
-+    from: z.string().required(),
-+  })).default([]),
-   retentionMs: z.natural().min(3600000).default(30 * 86400000),
-   maxRecords: z.natural().min(1).default(10000),
-   maxInputBytes: z.natural().min(1).default(262144),
-diff --git a/packages/experimental/im/src/index.ts b/packages/experimental/im/src/index.ts
-index b67ddaf738..f37758e925 100644
---- a/packages/experimental/im/src/index.ts
-+++ b/packages/experimental/im/src/index.ts
-@@ -14,10 +14,10 @@ import type {} from '@deepseek-ai/dsh-attachment'
- import type {} from '@deepseek-ai/dsh-session-persistence'
- import type {} from '@deepseek-ai/dsh-storage-domain'
- import type {
--  ImApi, ImChat, ImChatKey, ImConfig, ImFormatOptions, ImHistory, ImMessage, ImMessageEvent, ImSendOptions,
-+  ImApi, ImChat, ImConfig, ImFormatOptions, ImHistory, ImMessage, ImMessageEvent, ImSendOptions,
-   ImSendResult, ImSourceConfig, ImStatus,
- } from './api.ts'
--import { ImMessageKey, splitKey } from './api.ts'
-+import { ImChatKey, ImMessageKey, splitKey } from './api.ts'
- import { Config, DISPATCHER_PROMPT_SECTION } from './config.ts'
- import { ImError } from './error.ts'
- import { ImActivityTracker } from './activity.ts'
-@@ -32,6 +32,11 @@ import { ImSessionHost } from './sessions.ts'
- import { ImSourceRegistry } from './sources.ts'
- import { ImStore, inputBytes } from './store.ts'
- import { applyTools } from './tools.ts'
-+import { h } from '@deepseek-ai/cordis-plugin-im-core'
-+import { brandString } from '@deepseek-ai/dsh-brand'
-+import type {} from '@deepseek-ai/dsh-schedule'
-+import type { ScheduleId } from '@deepseek-ai/dsh-schedule/client'
-+import { z } from 'zod'
- 
- export type * from './api.ts'
- export { ImError } from './error.ts'
-@@ -61,6 +66,15 @@ function composition(ctx: Context): Composition | undefined {
-   return typeof (loader as Partial<Composition>).await === 'function' ? loader as Composition : undefined
- }
- 
-+const scheduleRoutes = z.array(z.object({
-+  taskId: z.string().min(1).transform(brandString<ScheduleId>),
-+  bot: z.string().min(1).regex(/^[^|]+$/),
-+  chat: z.string().min(1).regex(/^[^|]+$/),
-+  from: z.iso.datetime({ precision: 3 }),
-+})).refine(routes => new Set(routes.map(route => route.taskId)).size === routes.length, {
-+  message: 'A Schedule task can have only one IM result destination.',
-+})
-+
- /** Single-process IM host; module wiring only — behaviour lives in the per-concern modules. */
- export class ImService extends Service implements ImApi {
-   static inject = ['satori', 'agents', 'sessions', 'sessionPersistence', 'storageDomain', 'attachments']
-@@ -140,6 +154,7 @@ export class ImService extends Service implements ImApi {
- 
-   async* [Service.init](): AsyncGenerator<() => Promise<void>, void> {
-     const ctx = this.home
-+    const resultRoutes = scheduleRoutes.parse(this.config.scheduleResults ?? [])
-     // Nothing is dispatched or recovered until the composition settles: this service finishes loading before sibling
-     // plugins (routing strategies, session commands, tools, prompt sections) finish starting, so an immediate pass
-     // would settle a pending command through the default dispatcher or admit a persisted delivery before IM tools are
-@@ -163,6 +178,7 @@ export class ImService extends Service implements ImApi {
-     let releaseTimer: ReturnType<typeof setTimeout> | undefined
-     let warnTimer: ReturnType<typeof setTimeout> | undefined
-     let offSend: (() => void) | undefined
-+    let results: ReturnType<Context['inject']> | undefined
-     const checkActive = (): void => {
-       if (this.closing || ctx.fiber.uid === null) {
-         throw new Error('The IM service was disposed before startup finished.')
-@@ -208,6 +224,7 @@ export class ImService extends Service implements ImApi {
-           ['the session records', () => this.sessions.dispose()],
-           ['the hosted agents', () => this.agentHost.disposeAll()],
-           ['the turn outputs', () => this.outputs.dispose()],
-+          ['Schedule result destinations', async () => { await results?.dispose() }],
-           ['the sender', () => this.sender.dispose()],
-           ['the outbound send listener', () => {
-             offSend?.()
-@@ -242,6 +259,33 @@ export class ImService extends Service implements ImApi {
-       releaseTimer = setTimeout(() => {
-         this.intake.release()
-         this.sessions.release()
-+        if (resultRoutes.length > 0) {
-+          if (ctx.get('schedule') === undefined) ctx.logger.error('IM Schedule result delivery requires the Schedule host.')
-+          results = ctx.inject(['schedule'], (scope) => {
-+            for (const route of resultRoutes) {
-+              const chat = ImChatKey(route.bot, route.chat)
-+              scope.effect(() => scope.schedule.registerResultPublisher(route.taskId, {
-+                destination: `im:${chat}`,
-+                from: route.from,
-+                send: async (body, operationId) => {
-+                  let result: ImSendResult
-+                  try {
-+                    result = await this.send(chat, h.text(body), { operationId })
-+                  } catch (error: unknown) {
-+                    if (error instanceof ImError && (error.code === 'access' || error.code === 'unavailable')) return 'failed'
-+                    throw error
-+                  }
-+                  switch (result.status) {
-+                    case 'confirmed': return 'sent'
-+                    case 'failed': return 'failed'
-+                    case 'partial':
-+                    case 'uncertain': return 'unknown'
-+                  }
-+                },
-+              }))
-+            }
-+          })
-+        }
-       }, 0)
-     }
-     const loader = composition(ctx)
-diff --git a/packages/experimental/im/tests/service.spec.ts b/packages/experimental/im/tests/service.spec.ts
-index 2f4afd9c89..4f752fb087 100644
---- a/packages/experimental/im/tests/service.spec.ts
-+++ b/packages/experimental/im/tests/service.spec.ts
-@@ -9,6 +9,8 @@ import { PlatformError, Satori, h } from '@deepseek-ai/cordis-plugin-im-core'
- import type { InboundMessage } from '@deepseek-ai/cordis-plugin-im-core'
- import { createTextMode, FakeAdapter } from '@deepseek-ai/cordis-plugin-im-core/src/testing.ts'
- import { SessionId } from '@deepseek-ai/dsh-session'
-+import type { ScheduleResultPublisher } from '@deepseek-ai/dsh-schedule'
-+import type { ImConfig } from '../src/api.ts'
- import {
-   ImChatKey, ImMessageKey, ImSourceId, type ImChat, type ImMessageEvent,
-   type ImOutcome, type ImSourceInput,
-@@ -44,6 +46,7 @@ const booted: Harness[] = []
-  */
- async function mount(options: {
-   retryIntervalMs?: number
-+  scheduleResults?: ImConfig['scheduleResults']
-   compositionWarnMs?: number
-   maxInputBytes?: number
-   platformTimeoutMs?: number
-@@ -52,6 +55,7 @@ async function mount(options: {
-   const retryIntervalMs = options.retryIntervalMs ?? 60_000
-   const configPatch = {
-     retryIntervalMs,
-+    ...(options.scheduleResults === undefined ? {} : { scheduleResults: options.scheduleResults }),
-     ...options.compositionWarnMs === undefined ? {} : { compositionWarnMs: options.compositionWarnMs },
-     ...options.maxInputBytes === undefined ? {} : { maxInputBytes: options.maxInputBytes },
-     ...options.platformTimeoutMs === undefined ? {} : { platformTimeoutMs: options.platformTimeoutMs },
-@@ -299,6 +303,32 @@ describe('ImService facade', () => {
-     expect(bot.sentPayloads().length).toBeGreaterThanOrEqual(2)
-   })
- 
-+  it('publishes an opted-in Schedule preview as text to the admitted destination', async () => {
-+    const registered = Promise.withResolvers<ScheduleResultPublisher>()
-+    const dispose = vi.fn(async () => {})
-+    const { base, service, bot } = await mount({
-+      scheduleResults: [{ taskId: 'schedule-release', bot: 'fake:bot', chat: 'chat', from: '2026-09-01T00:00:00.000Z' }],
-+      beforeMount: async (ctx) => {
-+        provideByName(ctx, 'schedule', {
-+          registerResultPublisher(task: string, publisher: ScheduleResultPublisher) {
-+            expect(task).toBe('schedule-release')
-+            registered.resolve(publisher)
-+            return dispose
-+          },
-+        })
-+      },
-+    })
-+    const publisher = await registered.promise
-+    expect(publisher.destination).toBe(`im:${CHAT}`)
-+    await expect(publisher.send('Saved preview', 'schedule-attempt')).resolves.toBe('failed')
-+    await deliver(bot, inbound('m1'))
-+    await vi.waitFor(() => { expect(service.chat(CHAT)).toBeDefined() })
-+    await expect(publisher.send('Saved preview', 'schedule-next-attempt')).resolves.toBe('sent')
-+    expect(bot.sentPayloads().map(payload => bot.payloadText(payload))).toEqual(['Saved preview'])
-+    await base.ctx.fiber.dispose()
-+    expect(dispose).toHaveBeenCalledTimes(1)
-+  })
-+
-   it('keeps the send listener active during teardown so in-flight sends still store their own message', async () => {
-     const { base, service, bot } = await mount()
-     await deliver(bot, inbound('m1'))
-diff --git a/packages/experimental/im/tsconfig.json b/packages/experimental/im/tsconfig.json
-index 898a0b23ae..19bdd1d847 100644
---- a/packages/experimental/im/tsconfig.json
-+++ b/packages/experimental/im/tsconfig.json
-@@ -8,6 +8,7 @@
-     "src"
-   ],
-   "references": [
-+    { "path": "../../schedule/schedule" },
-     {
-       "path": "../../../vendor/cordis"
-     },
 diff --git a/packages/extensions/cordis-host-runner/src/api-catalog.ts b/packages/extensions/cordis-host-runner/src/api-catalog.ts
 index e6e4889982..a1ff376f90 100644
 --- a/packages/extensions/cordis-host-runner/src/api-catalog.ts
@@ -2076,15 +1767,6 @@ index e6e4889982..a1ff376f90 100644
          returns: 'Newest-first deliveries in append order, or a task/cursor lookup failure.',
        },
        {
-@@ -9359,7 +9371,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
-   },
-   {
-     name: 'ImConfig',
--    declaration: 'export interface ImConfig {\n    retentionMs: number;\n    maxRecords: number;\n    maxInputBytes: number;\n    retryIntervalMs: number;\n    platformTimeoutMs: number;\n    compositionWarnMs: number;\n    sourceWaitMs: number;\n    media: {\n        download: boolean;\n        maxBytes: number;\n        maxItems: number;\n        timeoutMs: number;\n        source: {\n            file: boolean;\n            internal: boolean;\n        };\n    };\n    send: {\n        maxMediaBytes: number;\n        operationTimeoutMs: number;\n    };\n    tools: {\n        readOnly: boolean;\n        maxReadBytes: number;\n        maxHistoryItems: number;\n        maxMembers: number;\n        maxMemberPages: number;\n        fileDir: string;\n    };\n}',
-+    declaration: 'export interface ImConfig {\n    scheduleResults?: {\n        readonly taskId: string;\n        readonly bot: string;\n        readonly chat: string;\n        readonly from: string;\n    }[];\n    retentionMs: number;\n    maxRecords: number;\n    maxInputBytes: number;\n    retryIntervalMs: number;\n    platformTimeoutMs: number;\n    compositionWarnMs: number;\n    sourceWaitMs: number;\n    media: {\n        download: boolean;\n        maxBytes: number;\n        maxItems: number;\n        timeoutMs: number;\n        source: {\n            file: boolean;\n            internal: boolean;\n        };\n    };\n    send: {\n        maxMediaBytes: number;\n        operationTimeoutMs: number;\n    };\n    tools: {\n        readOnly: boolean;\n        maxReadBytes: number;\n        maxHistoryItems: number;\n        maxMembers: number;\n        maxMemberPages: number;\n        fileDir: string;\n    };\n}',
-   },
-   {
-     name: 'ImConnectorPlatform',
 @@ -11219,7 +11231,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
    },
    {
@@ -3912,16 +3594,6 @@ diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
 index 2e32b0124e..c426541f6f 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
-@@ -13364,6 +13364,9 @@ importers:
-       '@deepseek-ai/dsh-sandbox-policy':
-         specifier: workspace:*
-         version: link:../../sandbox/sandbox-policy
-+      '@deepseek-ai/dsh-schedule':
-+        specifier: workspace:*
-+        version: link:../../schedule/schedule
-       '@deepseek-ai/dsh-session':
-         specifier: workspace:*
-         version: link:../../core/session
 @@ -19006,6 +19009,9 @@ importers:
        '@deepseek-ai/dsh-loader-smoke':
          specifier: workspace:*

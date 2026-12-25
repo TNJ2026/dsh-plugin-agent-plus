@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { boardIm, agentA, agentB, agentPlus, mount, session } from './harness.js'
+import { agentA, agentB, agentPlus, mount, session } from './harness.js'
 import { freezePrompt } from '../../lib/kanban/prompt.js'
 
 async function until(fn) {
@@ -952,36 +952,6 @@ test('worktree failure never falls back to the original checkout', async t => {
   assert.equal(h.deliveries.length, 0)
   assert.equal(h.task(task.id).failures, 0)
   assert.match((await h.detail(task.id)).comments[0].body, /工作树/)
-})
-
-test('notifications are opt-in, post-commit and idempotent, and addresses are not exposed to models', async t => {
-  const h = await setup(t)
-  const sent = []
-  h.services.im = boardIm(['bot|creator'], async (chat, body, options) => {
-    sent.push({ chat, body, options })
-    return { status: 'confirmed' }
-  })
-  const { task: { id } } = await h.write('create', { title: 'notify', notify: 'bot|creator', assigneeId: agentA })
-  const block = { action: 'transition', id, operationId: randomUUID(), revision: 1, to: 'blocked', reason: 'missing' }
-  await h.request(block)
-  await h.request(block)
-  await until(() => sent.length === 1)
-  assert.equal(sent[0].chat, 'bot|creator')
-  assert.match(sent[0].body, /已阻塞/)
-  await h.write('transition', { id, revision: 2, to: 'ready' })
-  await h.auto(true)
-  const a = await h.running(id)
-  assert.doesNotMatch(JSON.stringify(await h.call('kanban_show', a.session, { id })), /bot\|creator/)
-  const result = await h.call('kanban_request_review', a.session, { id, summary: 'review' })
-  await h.write('transition', { id, revision: result.task.revision, to: 'done', runId: result.task.candidate.runId })
-  await until(() => sent.length === 3)
-  assert.match(sent[1].body, /待审阅/)
-  assert.match(sent[2].body, /已完成/)
-  assert.equal(new Set(sent.map(row => row.options.operationId)).size, 3)
-  await h.unmount()
-  await mount(t, { ...h, dir: h.profile })
-  await delay(10)
-  assert.equal(sent.length, 3)
 })
 
 test('stop reconciles a late durable cancellation even when no prompt was visible on the first read', async t => {

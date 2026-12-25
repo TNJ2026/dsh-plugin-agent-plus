@@ -6,7 +6,7 @@ description: "Compare DeepSeek Harness and Hermes Agent and prioritize improveme
 
 English | [中文](hermes-agent-comparison.zh.md)
 
-The DSH column includes task run history, script tasks, and IM delivery supplied by the `dsh-plugin-agent-plus` plugin on DSH 0.2.3-alpha.4. [Plugin automation guide](automation.md).
+The DSH column includes task run history and script tasks supplied by the `dsh-plugin-agent-plus` plugin on DSH 0.2.3-alpha.4. [Plugin automation guide](automation.md).
 
 ## Summary
 
@@ -72,8 +72,6 @@ The personal-context pilot adds opt-in background skill proposals. After a Perso
 ### Scheduled tasks
 
 Hermes and DSH both show execution separately from result delivery. DSH records whether the reminder entered the Session inbox, observes the execution turn, and shows the status and available reply or error with a link to the Session. [Hermes Cron](https://hermesagent.com/docs/user-guide/features/cron), [DSH scheduling and delivery](automation.md).
-
-DSH supports one configured IM destination per task. Records show the run outcome and the separate send outcome. Users can retry confirmed failures with the same saved preview. Interrupted sends stay unknown. [Hermes Cron](https://hermesagent.com/docs/user-guide/features/cron), [DSH IM bundle](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/experimental/im-bundle/README.md).
 
 DSH script tasks use an operator-approved file digest, a configured working directory and read-only confinement. The task history stores the exit code and bounded output. Script execution needs neither a model nor a Session. [Approved script tasks](automation.md).
 

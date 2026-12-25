@@ -4,62 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { schedulePublishers } from '../lib/feature-settings.js'
-import { apply } from '../automation/im-results.js'
+import { apply } from '../automation/results.js'
 
-const route = { taskId: 'task', bot: 'bot', chat: 'chat', from: '2026-12-11T00:00:00.000Z' }
-
-test('an approved destination receives the saved result as literal text and preserves receipt certainty', async () => {
-  const attempts = []
-  const dispositions = ['confirmed', 'failed', 'partial', 'uncertain']
-  const publishers = new Map()
-  const scope = {
-    effect: register => register(),
-    schedule: { registerResultPublisher: (id, publisher) => publishers.set(id, publisher) },
-    im: { async send(chat, body, options) {
-      attempts.push({ chat, body, options })
-      return { status: dispositions.shift() }
-    } },
-  }
-  apply({ inject: (_services, register) => register(scope), get: () => undefined }, { routes: [route] })
-  const publisher = publishers.get(route.taskId)
-  assert.equal(publisher.destination, 'im:bot|chat')
-  assert.equal(publisher.from, route.from)
-  const body = '<mention id="all"/> Result'
-  const outcomes = []
-  for (const operationId of ['one', 'two', 'three', 'four']) outcomes.push(await publisher.send(body, operationId))
-  assert.deepEqual(outcomes, ['sent', 'failed', 'unknown', 'unknown'])
-  assert.deepEqual(attempts[0], { chat: 'bot|chat', body, options: { operationId: 'one' } })
-})
-
-test('duplicate routes fail before any destination registers', () => {
-  assert.throws(() => apply({}, { routes: [route, { ...route, chat: 'other' }] }), /only one IM result destination/)
-})
-
-test('scheduled IM publishing checks the profile switch before each attempt', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'agent-plus-schedule-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  mkdirSync(join(dir, 'personal-context'))
-  const save = scheduleIm => writeFileSync(join(dir, 'personal-context', 'agent-plus.json'), JSON.stringify({ values: { scheduleIm } }))
-  let publisher
-  let sends = 0
-  apply({ get: key => key === 'profileContext' ? { dir } : undefined,
-    inject: (_, register) => register({
-      effect: run => run(),
-      schedule: { registerResultPublisher: (_, entry) => { publisher = entry } },
-      im: { send: () => { sends++; return { status: 'confirmed' } } },
-    }),
-  }, { routes: [route] })
-  save(false)
-  assert.equal(await publisher.send('test', 'one'), 'failed')
-  assert.equal(sends, 0)
-  save(true)
-  assert.equal(await publisher.send('test', 'two'), 'sent')
-  assert.equal(sends, 1)
-})
+const legacyRoute = { taskId: 'task', bot: 'bot', chat: 'chat', from: '2026-12-11T00:00:00.000Z' }
 
 test('native automation only forwards a new, attributable result once', async t => {
   const { nativeResults, observeSchedule } = await import('../automation/native-results.js')
-  const dir = mkdtempSync(join(tmpdir(), 'native-im-'))
+  const dir = mkdtempSync(join(tmpdir(), 'native-results-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const time = new Date(Date.now() + 1000).toISOString()
   const run = { messageId: 'm', targetSessionId: 'session', scheduledAt: time, deliveredAt: time, prompt: 'report' }
@@ -78,7 +29,7 @@ test('native automation only forwards a new, attributable result once', async t 
   assert.equal(observeSchedule(events, 'task', { ...run, prompt: 'edited' }).status, 'ambiguous')
   const receipts = new Map()
   const sent = []
-  const publishers = new Map([['task', { from: route.from, send: async (body, op) => {
+  const publishers = new Map([['task', { from: '2020-01-01T00:00:00.000Z', deliver: async (body, op) => {
     assert.equal(receipts.get(op).status, 'unknown')
     sent.push(body)
     return 'sent'
@@ -93,7 +44,7 @@ test('native automation only forwards a new, attributable result once', async t 
     }) }) },
   }
   for (let i = 0; i < 2; i++) {
-    const close = await nativeResults(ctx, dir, publishers, {})
+    const close = await nativeResults(ctx, publishers, {})
     await close()
   }
   assert.deepEqual([...receipts.values()].map(row => row.status), ['sent'])
@@ -105,14 +56,14 @@ test('route changes invalidate stale edits and retries, confirmed failures can r
   const dir = mkdtempSync(join(tmpdir(), 'routing-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const sent = []
-  const ctx = { get: name => name === 'im' && { send: async (chat, body) => {
-    sent.push([chat, body])
-    return { status: sent.length === 1 ? 'failed' : 'confirmed' }
-  } } }
   const publishers = new Map()
-  const manager = deliveryManager(ctx, dir, [], publishers)
+  const ctx = {}
+  const manager = deliveryManager(ctx, dir, publishers, undefined, (_, body) => {
+    sent.push(body)
+    if (sent.length === 1) throw new Error('disk full')
+  })
   const signal = new AbortController().signal
-  const rule = { enabled: true, channel: 'im', condition: 'changed', destination: 'mock|demo' }
+  const rule = { enabled: true, channel: 'file', condition: 'changed' }
   const save = { action: 'save', id: 'one', version: manager.describe('one').version, route: rule }
   await manager.handle(save, signal)
   await assert.rejects(manager.handle(save, signal))
@@ -128,12 +79,12 @@ test('route changes invalidate stale edits and retries, confirmed failures can r
   await manager.handle({ ...save, version, route: { ...rule, enabled: false } }, signal)
   assert.equal(await publisher.deliver('new', 'op4', signal), 'skipped')
   const restarted = new Map()
-  deliveryManager(ctx, dir, [route], restarted)
+  deliveryManager(ctx, dir, restarted)
   assert.equal(restarted.has('one'), false)
-  assert.equal(restarted.has('task'), true)
+  assert.equal(restarted.has('task'), false)
 })
 
-test('importance filter only sends a positive model decision, explicit failures never move to a new chat', async t => {
+test('importance filter only sends a positive model decision, explicit failures never move to a new route', async t => {
   const { deliveryManager } = await import('../automation/delivery.js')
   const dir = mkdtempSync(join(tmpdir(), 'priority-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -145,23 +96,51 @@ test('importance filter only sends a positive model decision, explicit failures 
       yield { type: 'block-end', index: 0, block: { type: 'text', text: JSON.stringify({ important: body === 'alert' }) } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     } },
-    im: { send: async (chat, body) => { sent.push([chat, body]); return { status: 'failed' } } },
   }
   const publishers = new Map()
-  const manager = deliveryManager({ get: name => services[name] }, dir, [], publishers)
+  const manager = deliveryManager({ get: name => services[name] }, dir, publishers, undefined, (_, body) => {
+    sent.push(body)
+    throw new Error('disk full')
+  })
   const signal = new AbortController().signal
-  const update = destination => manager.handle({ action: 'save', id: 'r', version: manager.describe('r').version,
-    route: { enabled: true, channel: 'im', condition: 'important', destination } }, signal)
-  await update('test|a')
+  const update = channel => manager.handle({ action: 'save', id: 'r', version: manager.describe('r').version,
+    route: { enabled: true, channel, condition: 'important' } }, signal)
+  await update('file')
   assert.equal(await publishers.get('r').deliver('ok', 'op1', signal), 'skipped')
   assert.equal(await publishers.get('r').deliver('alert', 'op2', signal), 'failed')
-  await update('test|b')
+  await update('session')
   const description = manager.describe('r')
   assert.equal(description.history[0].retryable, false)
   await assert.rejects(manager.handle({ action: 'retry', id: 'r', op: 'op2', version: description.version }, signal))
-  assert.deepEqual(sent, [['test|a', 'alert']])
+  assert.deepEqual(sent, ['alert'])
 })
 
+
+test('legacy profile routes and saved IM grants cannot publish or be re-enabled', async t => {
+  const { deliveryManager } = await import('../automation/delivery.js')
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-delivery-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const folder = join(dir, 'personal-context', 'deliveries')
+  mkdirSync(folder, { recursive: true })
+  const retired = { enabled: true, channel: 'im', condition: 'success', destination: 'bot|chat' }
+  const local = { enabled: true, channel: 'file', condition: 'success', from: new Date().toISOString() }
+  writeFileSync(join(folder, 'routes.json'), JSON.stringify([['task', retired], ['local', local]]))
+  const publishers = new Map()
+  const manager = deliveryManager({}, dir, publishers)
+  assert.deepEqual([...publishers.keys()], ['local'])
+  assert.equal(await publishers.get('local').deliver('local result', 'op', new AbortController().signal), 'sent')
+  const { rule, version } = manager.describe('task')
+  assert.equal(rule.channel, 'session')
+  await assert.rejects(manager.handle({ action: 'save', id: 'task', version, route: retired }))
+  await assert.rejects(manager.handle({ action: 'retry', id: 'task', version, op: 'old' }))
+  apply({
+    get: () => ({ dir }),
+    inject(keys, register) {
+      assert.ok(!keys.includes('im'))
+      register({ schedule: { registerResultPublisher: () => assert.fail() } })
+    },
+  }, { routes: [legacyRoute] })
+})
 
 test('native delivery needs the complete scheduler API before enabling native routes', () => {
   for (const missing of ['history', 'catalog', 'view', 'edit', null]) {
@@ -178,7 +157,6 @@ test('native delivery needs the complete scheduler API before enabling native ro
       assert.equal(started, !missing)
       const state = schedulePublishers.get(dir)
       if (missing) assert.match(state.reason, /缺少/)
-      else assert.equal(state.native, true)
     } finally { release() }
   }
 })
@@ -207,6 +185,7 @@ test('delivery settings only show current sessions and reject all execution loca
   const request = body => handler(new Request('http://localhost/delivery', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
+  assert.equal((await request({ action: 'save', id: 'task', version: '', route: { channel: 'im', enabled: true, condition: 'always' } })).status, 400)
   const time = '2026-12-21T00:00:00.000Z'
   const next = '2026-12-22T00:00:00.000Z'
   const run = { messageId: 'm', targetSessionId: 'active', scheduledAt: time, prompt: 'report' }
@@ -263,16 +242,16 @@ test('delivery history covers a rolling week, prunes idle failures and keeps cha
   const rows = Array.from({ length: 301 }, (_, i) => ({ id: 'a', at: now - i, op: String(i), status: 'sent' }))
   writeFileSync(log, JSON.stringify([...rows, { id: 'a', at: now - week, status: 'failed', body: 'old' }]))
   let stop
-  const ctx = { effect(register) { stop = register() }, get: name => name === 'im' && {
-    send: async (_, body) => ({ status: body === 'first' ? 'confirmed' : 'failed' }),
-  } }
   const signal = new AbortController().signal
   const publishers = new Map()
-  const manager = deliveryManager(ctx, dir, [], publishers)
+  const ctx = { effect(register) { stop = register() } }
+  const manager = deliveryManager(ctx, dir, publishers, undefined, (_, body) => {
+    if (body !== 'first') throw new Error('disk full')
+  })
   assert.equal(manager.describe('a').history.length, 301)
   assert.deepEqual(read(), rows)
   await manager.handle({ action: 'save', id: 'b', version: manager.describe('b').version,
-    route: { enabled: true, channel: 'im', condition: 'changed', destination: 'mock|demo' } }, signal)
+    route: { enabled: true, channel: 'file', condition: 'changed' } }, signal)
   const publisher = publishers.get('b')
   assert.equal(await publisher.deliver('first', 'ok', signal), 'sent')
   assert.equal(await publisher.deliver('second', 'err', signal), 'failed')
@@ -285,7 +264,7 @@ test('delivery history covers a rolling week, prunes idle failures and keeps cha
   await assert.rejects(manager.handle(retry, signal), /只能重试/)
   stop()
   const restarted = new Map()
-  deliveryManager(ctx, dir, [], restarted)
+  deliveryManager(ctx, dir, restarted)
   assert.equal(await restarted.get('b').deliver('first', 'repeat', signal), 'skipped')
   stop()
 })
