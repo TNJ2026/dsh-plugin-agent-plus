@@ -24,13 +24,13 @@ Download the [latest installation package](https://github.com/TNJ2026/dsh-plugin
 
 For maintainers: [GitHub Release packaging and Plugin Market update setup](docs/release.md). The existing release branch remains supported.
 
-For the Web profile, install the local package with the DSH CLI.
+Install through DSH Market or directly from the GitHub Release URL with the DSH CLI. This preserves the Release update source.
 
 ```sh
-dsh plugin --profile web add ./dsh-plugin-agent-plus.tgz
+dsh plugin --profile web add https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/latest/download/dsh-plugin-agent-plus.tgz
 ```
 
-For Desktop, install the same package through the plugin manager or use the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation.
+For Desktop, use the plugin market or the CLI bundled with Desktop and specify `--profile desktop`. Reopen the corresponding DSH interface after installation. A downloaded local archive (`dsh plugin --profile web add ./dsh-plugin-agent-plus.tgz`) remains a manual installation option, but is a different update source.
 
 **Upgrading from `dsh-personal-context`?** Disable the old plugin first to avoid registering tools and routes twice. If you customized its entry in your profile's `cordis.patch.yml`, change the entry ID to `dsh-plugin-agent-plus`. Your personal files, session preset, storage identifiers, and API paths stay the same.
 
