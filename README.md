@@ -12,6 +12,12 @@ dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#release'
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
 
+## 0.40.0
+
+- 个人助手继承 DSH 标准模式工具配置。
+- 移除 Agent Plus 内置 IM 投递、看板通知和定时任务结果投递集成，保留任务看板、定时任务本身与个人上下文。
+- 清理相关界面、路由与配置；既有 GitHub Release 安装可通过 dsh-market 检查升级。
+
 ## 0.39.0
 
 - Soul 编辑和后台记忆审查产生的提案需审批；现有 Soul 快照迁移到系统提示词开头。
@@ -27,7 +33,7 @@ dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#release'
 - 「任务运行记录」显示对应回复，长内容可以展开。无法确认归属时会提示查看关联会话。读取历史不会重新执行任务或发送消息。
 - 已在 DSH Desktop 0.3.0-rc.4 验证任务详情页集成。
 
-[查看六张功能截图](https://github.com/TNJ2026/dsh-plugin-agent-plus/tree/main/assets/screenshots)
+[查看功能截图](https://github.com/TNJ2026/dsh-plugin-agent-plus/tree/main/assets/screenshots)
 
 ## 0.38.2
 

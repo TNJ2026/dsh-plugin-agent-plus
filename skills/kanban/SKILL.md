@@ -12,9 +12,8 @@ description: Manage DSH Kanban boards and tasks, orchestrate parallel or depende
 1. 在普通对话先调用 `kanban_list`，从 `boards`、`agents`、`workspaces` 匹配目标，核对 `autoDispatch`。使用返回的 ID。目标有歧义时先澄清。执行会话仅操作绑定看板。
 2. 用户要求新建看板时先用 `kanban_create_board`，取 `board.id`。对已有看板或新看板，后续调用显式传 `boardId`，避免误写默认看板。用 `kanban_list` 和 `kanban_show` 核对已有任务。若上次调用结果不明，先回读再补缺，避免重复派发。
 3. 按可独立交付的结果拆分工作。独立任务可并行，共享写入同一文件的任务应隔离或串行。用 `kanban_create` 提供 `title`、`body`、`assignee`、`workspaceId`。正文写清范围、约束、验收条件和下游需要的摘要。负责人缺失时保留手动任务或向用户说明，勿擅自换人。同一任务默认复用上次执行会话。用户要求每次新建时，在 `kanban_create` 或 `kanban_update` 中设置 `freshSession: true`，不要同时指定已有会话或来源任务。
-4. 用户要求接收任务状态通知时，先从 `kanban_list` 的 `notificationTargets` 核对平台、机器人和群聊或私聊类型。把所选目标的 `id` 传给 `kanban_create.notifyTarget`。目标不明确时先询问，不能用群聊代替私聊。用户要求不通知时传 `null`，未指定时省略以继承看板默认设置。通知仅含标题、状态和任务 ID。
-5. 自动派发可能立即启动。先创建前置任务，再在创建下游任务的同一次调用中传入完整的 `parents` ID 数组。例：三人并行核查后汇总，前三项各自创建，第四项传入三项 ID。不要先派发再补依赖。要求最终人工确认时，为最终任务设置 `requireHumanReview: true`，正文明确提交候选摘要后等待人工批准。仅在需要额外智能体审阅时指定 `reviewer`。
-6. 回读任务详情验证负责人、工作区、父任务、审核标记和状态。报告看板名、ID、任务 ID、依赖、当前进度和未完成项。区分已创建、已派发和已完成。自动派发关闭时说明需在 Agent Plus 设置中开启或手动推进。
+4. 自动派发可能立即启动。先创建前置任务，再在创建下游任务的同一次调用中传入完整的 `parents` ID 数组。例：三人并行核查后汇总，前三项各自创建，第四项传入三项 ID。不要先派发再补依赖。要求最终人工确认时，为最终任务设置 `requireHumanReview: true`，正文明确提交候选摘要后等待人工批准。仅在需要额外智能体审阅时指定 `reviewer`。
+5. 回读任务详情验证负责人、工作区、父任务、审核标记和状态。报告看板名、ID、任务 ID、依赖、当前进度和未完成项。区分已创建、已派发和已完成。自动派发关闭时说明需在 Agent Plus 设置中开启或手动推进。
 
 ## 管理和排障
 
