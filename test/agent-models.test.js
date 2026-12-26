@@ -99,6 +99,20 @@ test('guards apply through tool steps and release when the turn ends', async t =
   assert.equal(h.managed.effective('chat'), undefined)
 })
 
+test('ordinary chat resolves the workspace environment and rejects directory changes', async t => {
+  const h = await setup(t)
+  delete h.workspace.path
+  h.workspace.defaultEnvironmentId = 'local'
+  h.services.workspaceRegistry.environments = {
+    mainDirectory: id => id === 'local' ? '/current' : undefined,
+  }
+  h.capture()
+  await h.run()
+  h.workspace.defaultEnvironmentId = 'missing'
+  await assert.rejects(h.run(), /配置已变化/)
+  assert.equal(h.calls.length, 1)
+})
+
 test('direct binding rejects background, recursive, unowned, changed and disabled routes', async t => {
   const h = await setup(t)
   await assert.rejects(h.run(), /普通对话/)

@@ -436,6 +436,23 @@ test('approvals API lists, approves and rejects pending memory', async t => {
   assert.doesNotMatch(values.memory, /准备拒绝的记忆/)
 })
 
+test('editing a proposal keeps it pending and approval uses the edited request', async t => {
+  const current = session('edit', personalPreset)
+  const { request, propose } = await mount(t, [current])
+  const { approvalId: id } = await propose(current, '原始提议')
+  const [item] = (await (await request('approvals')).json()).items
+  const edit = { id, decision: 'edit', expected: item.request, content: '修订提议', appliesWhen: '创建任务' }
+  assert.equal((await request('approvals', { ...edit, content: ' ' })).status, 400)
+  const saved = await (await request('approvals', edit)).json()
+  assert.equal(saved.outcome, 'edited')
+  assert.deepEqual(saved.items, [{ ...item, request: { ...item.request, content: edit.content, applies_when: edit.appliesWhen } }])
+  assert.equal((await request('approvals', edit)).status, 409)
+  assert.doesNotMatch((await (await request('files')).json()).values.memory, /修订提议/)
+  assert.equal((await request('approvals', { id, decision: 'approve' })).status, 200)
+  assert.match((await (await request('files')).json()).values.memory, /修订提议/)
+  assert.equal((await request('approvals', edit)).status, 404)
+})
+
 test('approved workspace memories are recalled across sessions only in the same workspace', async t => {
   const { dir, prompt, request, runTool } = await mount(t)
   const workspace = join(dir, 'work-a')
@@ -1129,8 +1146,19 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   fixedB.model.select(custom)
   const renamed = await editModel(cleared.version, null, { name: 'B2' })
   assert.deepEqual(fixedB.model.current(), custom)
-  await editModel(renamed.version, null, { resetModel: true })
+  const reset = await editModel(renamed.version, null, { resetModel: true })
   assert.deepEqual(fixedB.model.current(), defaults)
+  const removedWorkspaces = workspaces.splice(0)
+  agents.delete(newFixed.sessionId)
+  try {
+    const saved = await editModel(reset.version, custom)
+    assert.deepEqual(saved.model, custom)
+    assert.deepEqual(fixedB.model.current(), defaults)
+    await editModel(saved.version, null)
+  } finally {
+    agents.set(newFixed.sessionId, fixedB)
+    workspaces.push(...removedWorkspaces)
+  }
 
   const pinned = host.assemble(agentA, new AbortController().signal)
   agentA.session.recordSystem(pinned)
@@ -1415,10 +1443,11 @@ test('Agent Plus switches persist independently, reuse tool search and ignore re
 test('memory library isolates workspaces, rejects stale writes and restores prior content', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'memory-library-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const workspace = Object.create({ get id() { return 'w' }, get path() { return dir } })
+  const workspace = { id: 'w', defaultEnvironmentId: 'env' }
   const agent = { id: randomUUID(), name: 'Memory agent', role: '', model: null, enabled: true, version: 1,
     memoryGeneration: 0, refresh: 0, drafts: {} }
-  const host = await mount(t, [], { workspaceRegistry: { list: () => [workspace] }, legacyAgents: [agent] })
+  const host = await mount(t, [], { workspaceRegistry: { list: () => [workspace],
+    environments: { mainDirectory: id => id === 'env' ? dir : undefined } }, legacyAgents: [agent] })
   const call = async (op, status = 200) => {
     const response = await host.request('library', op)
     const body = await response.json()

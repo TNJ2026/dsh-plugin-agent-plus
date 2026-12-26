@@ -6,11 +6,11 @@ import * as React from 'react'
 import { agentB, mount, session } from './harness.js'
 
 test('settings reveal the board, and the board creates, completes and comments through the host route', async t => {
-  const workspaces = ['one', 'two'].map(id => ({ id, path: '/' + id, title: id, sessionIds: id === 'one' ? ['session-b'] : [] }))
+  const workspaces = ['one', 'two'].map(id => ({ id, defaultEnvironmentId: 'env-' + id, title: id, sessionIds: id === 'one' ? ['session-b'] : [] }))
   const chat = session('planner')
   const host = await mount(t, { services: {
     sessions: new Map([[chat.id, chat]]),
-    workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
+    workspaceRegistry: { environments: { mainDirectory: id => id === 'env-two' ? '/projects/two/' : '/one' }, list: () => workspaces, get: id => workspaces.find(item => item.id === id) },
     sessionController: { create() {}, resolveAgent() {}, list: async () => ({ items: [{ sessionId: 'session-b', cwd: '/one', projections: { values: { title: 'Existing B chat' } } }] }) },
   } })
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/', pretendToBeVisual: true })
@@ -115,6 +115,8 @@ test('settings reveal the board, and the board creates, completes and comments t
   await type('form [aria-label=标题]', 'Write report')
   await type('form [aria-label=负责智能体]', agentB)
   assert.ok(button('创建').disabled)
+  assert.equal(dialog().querySelector('[aria-label=执行工作区] option[value="default:one"]').textContent, 'one')
+  assert.equal(dialog().querySelector('[aria-label=执行工作区] option[value="default:two"]').textContent, 'two')
   await type('form [aria-label=执行工作区]', 'default:one')
   assert.equal(dialog().querySelector('[aria-label=执行会话]').value, 'auto')
   await type('form [aria-label=执行会话]', 'existing')
@@ -252,11 +254,7 @@ test('settings reveal the board, and the board creates, completes and comments t
   await React.act(async () => button('显示归档').click())
   assert.equal(window.document.querySelectorAll('.kb-column').length, 6)
   await React.act(async () => button('新建任务').click())
-  const parent = dialog().querySelector('.kb-parents input')
-  await React.act(async () => parent.click())
-  assert.match(dialog().querySelector('summary').textContent, /已选 1 项/)
-  await React.act(async () => parent.click())
-  assert.match(dialog().querySelector('summary').textContent, /可多选/)
+  assert.equal(dialog().querySelector('.kb-parents'), null)
   await React.act(async () => button('取消').click())
   await React.act(async () => button('新建看板').click())
   await type('input[aria-label=看板名称]', 'Research')
@@ -300,6 +298,11 @@ test('settings reveal the board, and the board creates, completes and comments t
   const researchBoardId = board.value
   const source = (await host.request({ action: 'snapshot', boardId: researchBoardId })).body.tasks[0]
   await React.act(async () => button('新建任务').click())
+  const parent = dialog().querySelector('.kb-parents input')
+  await React.act(async () => parent.click())
+  assert.match(dialog().querySelector('summary').textContent, /已选 1 项/)
+  await React.act(async () => parent.click())
+  assert.match(dialog().querySelector('summary').textContent, /可多选/)
   await type('form [aria-label=标题]', 'Continue research')
   await type('form [aria-label=负责智能体]', 'default:')
   await type('form [aria-label=执行工作区]', 'default:one')
