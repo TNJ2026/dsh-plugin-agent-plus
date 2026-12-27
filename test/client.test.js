@@ -349,7 +349,7 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   const approve = mount.querySelector('button.pc-approve')
   assert.equal(approve.disabled, false)
   await React.act(async () => approve.click())
-  assert.deepEqual(decision, [{ id: 'proposal-1', decision: 'approve' }])
+  assert.deepEqual(decision, [{ id: 'proposal-1', decision: 'approve', expected: { action: 'add', target: 'memory', content: '新的经验', applies_when: '仅 Web', on_demand: true } }])
   assert.match(mount.textContent, /已批准并写入记忆/)
 
   assert.match(mount.textContent, /技能审批1 项待审批/)
@@ -458,6 +458,11 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     workspaces: [{ id: 'demo', title: '示例' }], presets: [{ id: item.agentPreset, name: '个人助手' }] }
   const calls = []
   const mentionResults = []
+  const oldRequest = { action: 'add', target: 'memory', content: '旧提议', applies_when: '旧条件' }
+  const freshRequest = { action: 'add', target: 'memory', content: '新提议' }
+  const revisedRequest = { ...oldRequest, content: '已修订提议', applies_when: '修订条件' }
+  let libraryProposals = [{ id: 'stale', request: oldRequest }, { id: 'fresh', request: freshRequest }]
+  const bulkDecisions = []
   let manualStatus = { status: 'running' }
   let manualRequests = 0
   let manualFailure = false
@@ -476,12 +481,22 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
     }
     if (url.endsWith('/files')) return Response.json({ values: { memory: '', soul: '', user: '' }, revisions: {} })
     if (url.endsWith('/settings')) return Response.json({ values: {}, limits: {}, tools: [] })
+    if (url.endsWith('/approvals')) {
+      const op = JSON.parse(options.body)
+      bulkDecisions.push(op)
+      if (op.id === 'stale' && op.expected?.content !== revisedRequest.content) {
+        libraryProposals = libraryProposals.map(row => row.id === 'stale' ? { ...row, request: revisedRequest } : row)
+        return Response.json({ error: '提议已变化，请刷新后重新确认。' }, { status: 409 })
+      }
+      libraryProposals = libraryProposals.filter(row => row.id !== op.id)
+      return Response.json({ outcome: 'approved' })
+    }
     if (url.endsWith('/library')) {
       const op = JSON.parse(options.body)
       calls.push(op)
       if (op.action === 'agentText') return Response.json({ text: '全局常驻条目\n§\n全局按需条目', revision: 'version', used: 7, limit: 2200 })
       if (op.action === 'saveAgentText') return Response.json({ text: op.text, revision: 'updated', used: op.text.length, limit: 2200 })
-      return Response.json({ agents: [item], workspaces: catalog.workspaces, proposals: [], records: op.entry ? [{ id: 'm', ...op.entry }] : [],
+      return Response.json({ agents: [item], workspaces: catalog.workspaces, proposals: libraryProposals, records: op.entry ? [{ id: 'm', ...op.entry }] : [],
         revision: 'version', history: [], used: 0, limit: 2200 })
     }
     if (url.endsWith('/delegation')) {
@@ -898,7 +913,21 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
   assert.ok(mount.querySelector('select[aria-label="个人上下文"]'))
   assert.ok(mount.querySelector('input[placeholder="搜索当前范围"]'))
   assert.deepEqual([...mount.querySelectorAll('.pc-agent-details .ag-tabs button')].map(button => button.textContent),
-    ['全部', '常驻', '按需', '整理', '待审批 0', '历史'])
+    ['全部', '常驻', '按需', '整理', '待审批 2', '历史'])
+  await click('待审批 2')
+  await click('全选')
+  window.confirm = () => true
+  await click('批准所选')
+  assert.deepEqual(bulkDecisions, [
+    { id: 'stale', decision: 'approve', expected: oldRequest },
+    { id: 'fresh', decision: 'approve', expected: freshRequest },
+  ])
+  assert.match(mount.textContent, /1 项未处理/)
+  assert.match(mount.textContent, /已修订提议/)
+  await click('全选')
+  await click('批准所选')
+  assert.deepEqual(bulkDecisions.at(-1), { id: 'stale', decision: 'approve', expected: revisedRequest })
+  assert.match(mount.textContent, /待审批 0/)
   await click('＋ 新建')
   await fill('textarea', '归档测试记忆')
   await click('保存记忆')

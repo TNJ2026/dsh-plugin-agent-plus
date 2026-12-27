@@ -414,6 +414,12 @@ test('files API reports reserved markers separately from a stale saved revision'
   assert.equal((await saved.json()).values.memory, '编辑后的内容')
 })
 
+async function approveDisplayed(request, id) {
+  const { items } = await (await request('approvals')).json()
+  const expected = items.find(item => item.id === id)?.request
+  return request('approvals', { id, decision: 'approve', expected })
+}
+
 test('approvals API lists, approves and rejects pending memory', async t => {
   const current = session('current', personalPreset)
   const { request, propose } = await mount(t, [current])
@@ -422,7 +428,7 @@ test('approvals API lists, approves and rejects pending memory', async t => {
   const list = await (await request('approvals')).json()
   assert.deepEqual(new Set(list.items.map(item => item.id)), new Set([approve.approvalId, reject.approvalId]))
   assert.equal((await request('approvals', { id: 'invalid', decision: 'approve' })).status, 400)
-  const accepted = await request('approvals', { id: approve.approvalId, decision: 'approve' })
+  const accepted = await approveDisplayed(request, approve.approvalId)
   assert.equal(accepted.status, 200)
   assert.equal((await accepted.json()).outcome, 'approved')
   const rejected = await request('approvals', { id: reject.approvalId, decision: 'reject' })
@@ -447,9 +453,17 @@ test('editing a proposal keeps it pending and approval uses the edited request',
   assert.equal(saved.outcome, 'edited')
   assert.deepEqual(saved.items, [{ ...item, request: { ...item.request, content: edit.content, applies_when: edit.appliesWhen } }])
   assert.equal((await request('approvals', edit)).status, 409)
-  assert.doesNotMatch((await (await request('files')).json()).values.memory, /修订提议/)
-  assert.equal((await request('approvals', { id, decision: 'approve' })).status, 200)
+  const before = (await (await request('files')).json()).values.memory
+  assert.doesNotMatch(before, /修订提议/)
+  // ID alone (old client) and the request from a stale view must not approve.
+  assert.equal((await request('approvals', { id, decision: 'approve' })).status, 409)
+  assert.equal((await request('approvals', { id, decision: 'approve', expected: item.request })).status, 409)
+  assert.equal((await (await request('files')).json()).values.memory, before)
+  assert.deepEqual((await (await request('approvals')).json()).items, saved.items)
+  assert.equal((await request('approvals', { id, decision: 'approve', expected: saved.items[0].request })).status, 200)
   assert.match((await (await request('files')).json()).values.memory, /修订提议/)
+  const library = await (await request('library', { action: 'list' })).json()
+  assert.equal(library.records.find(row => row.content === edit.content)?.appliesWhen, edit.appliesWhen)
   assert.equal((await request('approvals', edit)).status, 404)
 })
 
@@ -471,7 +485,7 @@ test('approved workspace memories are recalled across sessions only in the same 
   assert.equal(pending.pending, true)
   assert.deepEqual(await recall(reopened), { results: [] })
   assert.equal((await (await request('approvals')).json()).items[0].workspace, realpathSync.native(workspace))
-  assert.equal((await request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(request, pending.approvalId)).status, 200)
   assert.doesNotMatch(prompt(reopened), /青铜端口/)
   const { results: [entry] } = await recall(reopened)
   assert.equal(entry.scope, 'workspace')
@@ -482,7 +496,7 @@ test('approved workspace memories are recalled across sessions only in the same 
   assert.equal((await runTool(unrelated, 'memory', remove)).success, false)
   assert.equal((await runTool(noWorkspace, 'memory', remember)).success, false)
   const deletion = await runTool(reopened, 'memory', remove)
-  assert.equal((await request('approvals', { id: deletion.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(request, deletion.approvalId)).status, 200)
   assert.deepEqual(await recall(source), { results: [] })
 })
 
@@ -493,7 +507,7 @@ test('every admitted personal input recalls matching on-demand memories without 
   const currentSignal = new AbortController().signal
   const remember = async (content, scope, on_demand) => {
     const pending = await runTool(current, 'memory', { action: 'add', target: 'memory', content, scope, on_demand })
-    assert.equal((await request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+    assert.equal((await approveDisplayed(request, pending.approvalId)).status, 200)
   }
   await remember('用户只输入天王盖地虎时，' + '约定补充。'.repeat(100) + '直接回复宝塔镇河妖', 'profile', true)
   await remember('天王盖地虎是常驻条目', 'profile', false)
@@ -801,7 +815,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   await t.test('managed turns automatically recall only their own on-demand memories', async () => {
     const pending = await host.runTool(agentA.session, 'memory', { action: 'add', target: 'memory',
       content: '紫色信标表示进入检查流程', on_demand: true, scope: 'profile' })
-    assert.equal((await host.request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+    assert.equal((await approveDisplayed(host.request, pending.approvalId)).status, 200)
     const send = async agent => {
       const signal = new AbortController().signal
       const input = [{ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '紫色信标' }] }]
@@ -822,7 +836,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.deepEqual((await host.runTool(agentA.session, 'memory_search', query)).results, [])
   const approvals = await (await host.request('approvals')).json()
   assert.equal(approvals.items.find(item => item.id === pending.approvalId).agentName, 'A')
-  assert.equal((await host.request('approvals', { id: pending.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, pending.approvalId)).status, 200)
   assert.equal((await host.runTool(agentA.session, 'memory_search', query)).results.length, 1)
   assert.deepEqual((await host.runTool(agentB.session, 'memory_search', query)).results, [])
   assert.deepEqual((await host.runTool(session('ordinary', personalPreset, '', directory), 'memory_search', query)).results, [])
@@ -841,11 +855,11 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const savedText = await edited.json()
   const addedByAgent = await host.propose(agentA.session, '智能体新增约定')
   assert.equal(addedByAgent.pending, true)
-  assert.equal((await host.request('approvals', { id: addedByAgent.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, addedByAgent.approvalId)).status, 200)
   const replacedByAgent = await host.runTool(agentA.session, 'memory', { action: 'replace', target: 'memory',
     old_text: '用户手动填写约定', content: '智能体更新手动约定' })
   assert.equal(replacedByAgent.pending, true)
-  assert.equal((await host.request('approvals', { id: replacedByAgent.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, replacedByAgent.approvalId)).status, 200)
   const afterAgentEdit = await readAgentText()
   assert.match(afterAgentEdit.text, /智能体更新手动约定[\s\S]*智能体新增约定/)
   assert.doesNotMatch(afterAgentEdit.text, /用户手动填写约定/)
@@ -1165,10 +1179,10 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const style = await host.runTool(agentA.session, 'memory', { action: 'add', target: 'soul', content: 'style-only-A' })
   assert.ok(style.pending)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /style-only-A/)
-  assert.equal((await host.request('approvals', { id: style.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, style.approvalId)).status, 200)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /style-only-A/)
   const update = await host.propose(agentA.session, 'refresh-only-980')
-  assert.equal((await host.request('approvals', { id: update.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, update.approvalId)).status, 200)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
   await request({ action: 'refresh', id: left.id })
   assert.match(host.assemble(agentA, new AbortController().signal), /A角色[\s\S]*style-only-A[\s\S]*refresh-only-980/)
@@ -1181,7 +1195,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   const disabled = await request({ ...toggle, version: left.version, enabled: false, pauseTasks: true })
   assert.equal(disabled.warning, undefined)
   assert.deepEqual(linked.map(t => t.active), [false, false, false, false])
-  assert.equal((await host.request('approvals', { id: disabledProposal.approvalId, decision: 'approve' })).status, 409)
+  assert.equal((await approveDisplayed(host.request, disabledProposal.approvalId)).status, 409)
   assert.equal((await host.runTool(agentA.session, 'memory_search', query)).results.length, 1)
   assert.doesNotMatch(host.assemble(agentA, new AbortController().signal), /refresh-only-980/)
   linked[2].updatedAt = 'v2'
@@ -1231,7 +1245,7 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   assert.ok(child.calls[0]({ name: 'write' }))
   const proposal = await host.runTool(child.session, 'memory', { action: 'add', target: 'memory', content: 'delegated-memory-391', on_demand: true })
   agents.delete(child.session.id)
-  assert.equal((await host.request('approvals', { id: proposal.approvalId, decision: 'approve' })).status, 200)
+  assert.equal((await approveDisplayed(host.request, proposal.approvalId)).status, 200)
   agents.set(child.session.id, child)
   assert.equal((await host.runTool(child.session, 'memory_search', { query: 'delegated-memory-391' })).results.length, 1)
   assert.equal((await host.runTool(agents.get(source.sessionId).session, 'memory_search', { query: 'delegated-memory-391' })).results.length, 0)
@@ -1444,9 +1458,10 @@ test('memory library isolates workspaces, rejects stale writes and restores prio
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'memory-library-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const workspace = { id: 'w', defaultEnvironmentId: 'env' }
+  const unresolved = { id: 'missing-env', title: 'Missing environment', defaultEnvironmentId: 'missing', path: dir }
   const agent = { id: randomUUID(), name: 'Memory agent', role: '', model: null, enabled: true, version: 1,
     memoryGeneration: 0, refresh: 0, drafts: {} }
-  const host = await mount(t, [], { workspaceRegistry: { list: () => [workspace],
+  const host = await mount(t, [], { workspaceRegistry: { list: () => [workspace, unresolved],
     environments: { mainDirectory: id => id === 'env' ? dir : undefined } }, legacyAgents: [agent] })
   const call = async (op, status = 200) => {
     const response = await host.request('library', op)
@@ -1455,7 +1470,8 @@ test('memory library isolates workspaces, rejects stale writes and restores prio
     return body
   }
   const initial = await call({ action: 'list' })
-  assert.deepEqual(initial.workspaces, [{ id: 'w', title: dir, path: dir }])
+  assert.deepEqual(initial.workspaces, [{ id: 'w', title: dir, path: dir }, { id: 'missing-env', title: 'Missing environment' }])
+  await call({ action: 'list', workspaceId: 'missing-env' }, 404)
   const agentMemory = await call({ action: 'list', agentId: agent.id })
   assert.deepEqual(agentMemory.workspaces, initial.workspaces)
   const agentWorkspaceMemory = await call({ action: 'list', agentId: agent.id, workspaceId: 'w' })

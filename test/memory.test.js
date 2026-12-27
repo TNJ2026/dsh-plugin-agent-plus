@@ -49,7 +49,7 @@ async function setup(t, memory = '已有记忆') {
   return {
     files,
     approvals,
-    approve: ({ approvalId }) => approvals.resolve(approvalId, 'approve', signal),
+    approve: ({ approvalId }) => approvals.resolve(approvalId, 'approve', signal, approvals.list().find(item => item.id === approvalId)?.request),
     propose: args => execute('memory', { target: 'memory', ...args }),
     search: async query => (await execute('memory_search', { query })).results,
     execute, reopen, stores, metrics, dir,
