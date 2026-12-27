@@ -335,7 +335,7 @@ Agent Plus 为其他插件提供 `agentPlusAgents` Cordis 服务。`list()` 和 
     personalSkillDir: ''
 ```
 
-技能复盘使用该会话的模型，额度、统计与记忆复盘分开计算，统计口径相同。`personalSkillDir` 为空时使用 `$DSH_HOME/skills` 或 `~/.dsh/skills`；如果 DSH 的 `skill-filesystem` 配置了其他 `dshHome`，请把这里设为相同的技能目录，保存后新会话才能发现该技能。
+技能复盘只把每轮对话发给该轮实际使用的模型，包括智能体背后的实际模型。CLI 模型、混用多个提供商或无法确认来源的轮次不会复盘。技能复盘额度、统计与记忆复盘分开计算，统计口径相同。`personalSkillDir` 为空时使用 `$DSH_HOME/skills` 或 `~/.dsh/skills`；如果 DSH 的 `skill-filesystem` 配置了其他 `dshHome`，请把这里设为相同的技能目录，保存后新会话才能发现该技能。
 
 ### 工具按需加载
 

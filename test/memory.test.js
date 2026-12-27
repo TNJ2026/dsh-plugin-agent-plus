@@ -162,7 +162,7 @@ async function reviewHarness(t, events, {
     } },
     llm: { async *stream(input) {
       const encoded = input.messages[0].content[0].text
-      wire.push({ bytes: Buffer.byteLength(input.system) + Buffer.byteLength(encoded), maxTokens: input.maxTokens })
+      wire.push({ bytes: Buffer.byteLength(input.system) + Buffer.byteLength(encoded), maxTokens: input.maxTokens, provider: input.provider })
       const request = JSON.parse(encoded)
       requests.push(request)
       if (failedModel) {
@@ -254,7 +254,9 @@ test('review retries a failed model batch on the next event', { timeout: 3000 },
 
 test('review caps a permanently broken batch across restart and continues to later batches', { timeout: 3000 }, async t => {
   const events = turnEvents(21)
-  const output = ({ turns }, model) => model === 'session' && turns[0].user.startsWith('项目 0 ')
+  // Each turn is reviewed with its own recorded model, so tell the sessions apart by phase.
+  let healthy = false
+  const output = ({ turns }) => !healthy && turns[0].user.startsWith('项目 0 ')
     ? 'Here is the review: []' : []
   const first = await reviewHarness(t, events, { output })
   first.notify(1)
@@ -266,9 +268,11 @@ test('review caps a permanently broken batch across restart and continues to lat
   await first.close()
 
   const next = await reviewHarness(t, events, { output, checkpoints: first.checkpoints })
+  healthy = true
   next.notify(1, 'another-session')
   next.notify(10, 'another-session')
   await next.through(10, 'another-session')
+  healthy = false
   assert.equal(next.checkpoints.get('session').pending.attempts, 2)
   next.notify(21)
   await next.through(20)
@@ -725,7 +729,7 @@ test('Soul review proposes replacements and protects intervening manual edits', 
   assert.equal(files.read().user, '已有偏好')
 })
 
-test('memory review after restart excludes CLI and other providers from a backlog', { timeout: 3000 }, async t => {
+test('memory review after restart sends each backlog run to its own provider and skips CLI turns', { timeout: 3000 }, async t => {
   const events = turnEvents(4, { providers: ['agent-plus-codex', 'other', 'test', 'test'] })
   const settings = { ...reviewDefaults, batchTurns: 2 }
   const first = await reviewHarness(t, events, { settings })
@@ -736,5 +740,27 @@ test('memory review after restart excludes CLI and other providers from a backlo
   next.notify(4)
   await next.through(4)
   assert.deepEqual(next.requests.map(r => r.turns.map(turn => turn.user)),
-    [['项目 2 使用 8080 端口', '项目 3 使用 8080 端口']])
+    [['项目 1 使用 8080 端口'], ['项目 2 使用 8080 端口', '项目 3 使用 8080 端口']])
+  assert.deepEqual(next.wire.map(request => request.provider), ['other', 'test'])
+})
+
+test('a switched-away backlog is reviewed with its own provider instead of being skipped', { timeout: 3000 }, async t => {
+  const providers = [...Array(3).fill('a'), ...Array(2).fill('b')]
+  const runner = await reviewHarness(t, turnEvents(5, { providers }), { settings: { ...reviewDefaults, batchTurns: 2 } })
+  runner.notify(1)
+  runner.notify(5)
+  await runner.through(5)
+  // The provider change closes the "a" run early, so its last turn is not left behind.
+  assert.deepEqual(runner.wire.map(request => request.provider), ['a', 'a', 'b'])
+  assert.deepEqual(runner.requests.map(r => r.turns.length), [2, 1, 2])
+})
+
+test('turns no reviewer may read advance the checkpoint instead of being rescanned', { timeout: 3000 }, async t => {
+  const events = turnEvents(4, { providers: [...Array(3).fill('agent-plus-codex'), 'test'] })
+  const runner = await reviewHarness(t, events)
+  runner.notify(1)
+  runner.notify(4)
+  // Turns 1-3 used a CLI model; the checkpoint moves past them in one scan.
+  await runner.through(3)
+  assert.equal(runner.requests.length, 0)
 })

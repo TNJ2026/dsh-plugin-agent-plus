@@ -340,7 +340,7 @@ Background suggestions are off by default. Enable them in **Settings → Agent P
     personalSkillDir: ''
 ```
 
-Skill review uses the session's model. It has its own quota and statistics, measured the same way as memory review. An empty `personalSkillDir` resolves to `$DSH_HOME/skills` or `~/.dsh/skills`. If DSH's `skill-filesystem` uses a custom `dshHome`, point this setting to the corresponding skills directory so new sessions discover saved skills.
+Skill review sends each turn only to the model that turn used, including the real model behind an agent. Turns on a CLI model, turns that mix providers, and turns whose provider cannot be established are not reviewed. It has its own quota and statistics, measured the same way as memory review. An empty `personalSkillDir` resolves to `$DSH_HOME/skills` or `~/.dsh/skills`. If DSH's `skill-filesystem` uses a custom `dshHome`, point this setting to the corresponding skills directory so new sessions discover saved skills.
 
 ### On-demand tool loading
 

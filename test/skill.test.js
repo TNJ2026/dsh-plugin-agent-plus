@@ -365,14 +365,14 @@ test('a skill edited while the review model is responding is never staged', asyn
   assert.equal(readFileSync(path, 'utf8'), before + 'New user instructions')
 })
 
-test('skill review excludes intervening CLI and other API tool steps', { timeout: 3000 }, async t => {
+test('skill review sends each turn to its own provider and excludes CLI tool steps', { timeout: 3000 }, async t => {
   const runner = await harness(t, turnEvents([
     { tools: 0 }, { tools: 5, provider: 'agent-plus-claude', user: 'private-cli' },
-    { tools: 5, provider: 'other', user: 'private-api' }, { tools: 5, user: 'public-step' },
+    { tools: 5, provider: 'other', user: 'other-step' }, { tools: 5, user: 'public-step' },
   ]))
   await runner.end(1)
   await runner.end(2, { settles: false })
   await runner.end(4)
-  assert.equal(runner.requests.length, 1)
-  assert.match(JSON.stringify(runner.requests[0].payload), /public-step/)
+  assert.deepEqual(runner.requests.map(request => request.provider), ['other', 'p'])
+  assert.doesNotMatch(JSON.stringify(runner.requests.map(request => request.payload)), /private-cli/)
 })

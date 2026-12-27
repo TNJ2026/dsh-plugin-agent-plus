@@ -15,7 +15,7 @@ import { newsReview } from '../lib/prompt-cache/news-review.js'
 import { checkCitations } from '../lib/prompt-cache/web-evidence.js'
 import { scheduledOffload } from '../lib/prompt-cache/scheduled-offload.js'
 import { DeferringToolRoot, openToolSearchSettings, rankTools } from '../lib/tool-search.js'
-import { inspectSession, migrateSessionRows, reviewableTurns } from '../lib/session-observation.js'
+import { agentStepResolver, inspectSession, migrateSessionRows, reviewableTurns } from '../lib/session-observation.js'
 import { openManagedAgents } from '../lib/managed-agents.js'
 import { agentService } from '../lib/agent-service.js'
 import { createBoard } from '../lib/kanban/board.js'
@@ -348,16 +348,53 @@ test('concurrent policy references share snapshot failure and a later retry rest
   for (const event of events) assert.equal(settings.requestPolicy(event).enabled, true)
 })
 
-test('review requires a matching provider throughout the turn and carries unchanged headers forward', () => {
-  const header = provider => ({ type: 'request/header', data: { header: { config: { provider } } } })
+test('review maps each turn to the provider it used and rejects mixed or unknown turns', () => {
+  const header = (provider, model = 'm') => ({ type: 'request/header', data: { header: { config: { provider, model } } } })
   const start = { type: 'turn/start' }, answer = { type: 'assistant/message' }, end = { type: 'turn/end' }
   const events = [
     start, answer, end,
     start, header('agent-plus-codex'), answer, header('api'), answer, end,
     start, answer, end,
+    start, header('other'), answer, end,
     start, header('agent-plus-agents'), answer, end,
   ].map((event, seq) => ({ ...event, seq }))
-  const target = { seq: events.at(-1).seq, target: { provider: 'api' } }
-  assert.deepEqual([...reviewableTurns(events, -1, target)], [11])
-  assert.deepEqual([...reviewableTurns(events, 8, target)], [11])
+  const through = events.at(-1).seq
+  assert.deepEqual([...reviewableTurns(events, -1, through)], [
+    [2, null], [8, null], [11, { provider: 'api', model: 'm' }], [15, { provider: 'other', model: 'm' }], [19, null],
+  ])
+  assert.deepEqual([...reviewableTurns(events, 8, through).keys()], [11, 15, 19])
+})
+
+test('virtual agent turns use the model recorded for each step, even without a new header', () => {
+  const header = { type: 'request/header', data: { header: { config: { provider: 'agent-plus-agents', model: 'a1' } } } }
+  const start = { type: 'turn/start' }, answer = { type: 'assistant/message' }, end = { type: 'turn/end' }
+  const call = { type: 'tool/call' }
+  const events = [start, header, answer, end, start, call, answer, end, start, answer, end].map((event, seq) => ({ ...event, seq }))
+  const resolve = agentStepResolver([
+    { seq: 1, agent: 'a1', provider: 'api', model: 'x' },
+    { seq: 5, agent: 'a1', provider: 'api', model: 'y' },
+    { seq: 9, agent: 'a1', provider: 'agent-plus-codex', model: 'c' },
+  ], 'agent-plus-agents')
+  assert.deepEqual([...reviewableTurns(events, -1, 10, resolve)], [
+    [3, { provider: 'api', model: 'x' }], [7, { provider: 'api', model: 'y' }], [10, null],
+  ])
+  // An unrecorded step, or a record for another agent, is never resolved.
+  assert.equal(agentStepResolver([], 'agent-plus-agents')(header.data.header.config, 2), undefined)
+  assert.equal(agentStepResolver([{ seq: 0, agent: 'a2', provider: 'api', model: 'x' }], 'agent-plus-agents')(header.data.header.config, 2), undefined)
+  assert.deepEqual(agentStepResolver([], 'agent-plus-agents')({ provider: 'api', model: 'z' }, 2), { provider: 'api', model: 'z' })
+})
+
+test('a stored policy snapshot is reused without another queued snapshot write', async t => {
+  const rows = new Map()
+  const writes = []
+  const table = { get: key => rows.get(key), async put(key, value) { writes.push(key); rows.set(key, value) } }
+  const settings = await openToolSearchSettings({ profileContext: { dir: 'test' },
+    storageDomain: { open: async () => ({ table: () => table, close() {} }) } }, true)
+  t.after(() => settings.close())
+  const policy = { enabled: true, rules: [], options: { tools: [], disclosure: 'summary', maxResults: 5, summaryMaxLength: 80 } }
+  const event = id => ({ type: 'assistant/message', data: { message: { id } } })
+  await settings.recordRequestPolicy(event('a'), policy)
+  await settings.recordRequestPolicy(event('b'), policy)
+  assert.equal(writes.filter(key => key.startsWith('policy-')).length, 1)
+  assert.equal(settings.requestPolicy(event('b')).enabled, true)
 })
