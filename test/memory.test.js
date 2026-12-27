@@ -123,11 +123,12 @@ test('saving the Memory editor preserves metadata for unchanged records and keep
   assert.ok(after.find(record => record.content === '新草稿').id.startsWith('manual-'))
 })
 
-function turnEvents(count, { user = index => `项目 ${index} 使用 8080 端口`, assistant = '收到' } = {}) {
+function turnEvents(count, { providers = [], user = index => `项目 ${index} 使用 8080 端口`, assistant = '收到' } = {}) {
   return Array.from({ length: count }, (_, index) => [
     { type: 'turn/start' },
     { type: 'user/message', data: { source: { kind: 'user' }, id: `user-${index}`,
       content: [{ type: 'text', text: user(index) }] } },
+    { type: 'request/header', data: { header: { config: { provider: providers[index] ?? 'test', model: 'm' } } } },
     { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistant }] } } },
     { type: 'turn/end', data: { reason: { kind: 'completed' } } },
   ]).flat().map((event, seq) => ({ ...event, seq }))
@@ -196,9 +197,9 @@ async function reviewHarness(t, events, {
   t.after(cleanup)
   return {
     notify: (turn, id = 'session', cwd) => listener?.({ id, header: { cwd },
-      requestHeader: () => ({ config: { provider: 'test', model: id } }) }, events[turn * 4 - 1]),
+      requestHeader: () => ({ config: { provider: events[turn * 5 - 3].data.header.config.provider, model: id } }) }, events[turn * 5 - 1]),
     through(turn, id = 'session') {
-      const seq = turn * 4 - 1
+      const seq = turn * 5 - 1
       const state = checkpoints.get(id)
       if (state?.through === seq && !state.release) return Promise.resolve()
       const completion = Promise.withResolvers()
@@ -231,7 +232,7 @@ test('review recovers the earliest live turns and drains complete batches in ord
   const runner = await reviewHarness(t, turnEvents(22), { failedObservation: true })
   runner.notify(2)
   assert.match(await runner.warning(), /observation unavailable/)
-  assert.deepEqual(runner.checkpoints.get('session'), { through: -1, firstEnd: 7 })
+  assert.deepEqual(runner.checkpoints.get('session'), { through: -1, firstEnd: 9 })
   runner.notify(22)
   await runner.through(21)
   assert.deepEqual(runner.requests.map(({ turns }) => turns.map(turn => turn.user)), [
@@ -245,7 +246,7 @@ test('review retries a failed model batch on the next event', { timeout: 3000 },
   runner.notify(1)
   runner.notify(10)
   assert.match(await runner.warning(), /model unavailable/)
-  assert.deepEqual(runner.checkpoints.get('session'), { through: -1, pending: { phase: 'model', through: 39, attempts: 1 } })
+  assert.deepEqual(runner.checkpoints.get('session'), { through: -1, pending: { phase: 'model', through: 49, attempts: 1 } })
   runner.notify(11)
   await runner.through(10)
   assert.deepEqual(runner.requests[0].turns, runner.requests[1].turns)
@@ -276,7 +277,7 @@ test('review caps a permanently broken batch across restart and continues to lat
   assert.deepEqual(next.requests.map(({ turns }) => turns[0].user), [
     '项目 0 使用 8080 端口', '项目 0 使用 8080 端口', '项目 10 使用 8080 端口',
   ])
-  assert.deepEqual(next.checkpoints.get('session'), { through: 79 })
+  assert.deepEqual(next.checkpoints.get('session'), { through: 99 })
 })
 
 test('review salvages valid operations from mixed output and caps the number staged', { timeout: 3000 }, async t => {
@@ -318,7 +319,7 @@ test('startup resumes staging without a new turn, reading history, or recreating
   assert.equal(next.requests.length, 0)
   assert.deepEqual(next.observations, [])
   assert.deepEqual(approvals.list().map(proposal => proposal.request.content), ['第二条'])
-  assert.deepEqual(next.checkpoints.get('session'), { through: 39 })
+  assert.deepEqual(next.checkpoints.get('session'), { through: 49 })
 })
 
 test('hourly scan retries idle staging after a transient failure and leaves model work alone', { timeout: 3000 }, async t => {
@@ -326,10 +327,10 @@ test('hourly scan retries idle staging after a transient failure and leaves mode
   const id = randomUUID()
   const change = { action: 'add', target: 'memory', content: '待续办' }
   const staging = { through: -1, pending: {
-    phase: 'staging', through: 39, attempts: 0, expiresAt: Date.now() + reviewRetentionMs,
+    phase: 'staging', through: 49, attempts: 0, expiresAt: Date.now() + reviewRetentionMs,
     revisions: { memory: 'old', user: 'old' }, operations: [{ id, change }],
   } }
-  const model = { through: -1, pending: { phase: 'model', through: 39, attempts: 1 } }
+  const model = { through: -1, pending: { phase: 'model', through: 49, attempts: 1 } }
   const checkpoints = new Map([['session', staging], ['needs-model', model]])
   const staged = []
   const runner = await reviewHarness(t, [], { checkpoints, approvalStore: {
@@ -363,7 +364,7 @@ test('normal shutdown restores the attempt reserved for an interrupted model cal
   first.notify(10)
   await started.promise
   await first.close()
-  assert.deepEqual(first.checkpoints.get('session').pending, { phase: 'model', through: 39, attempts: 0 })
+  assert.deepEqual(first.checkpoints.get('session').pending, { phase: 'model', through: 49, attempts: 0 })
 
   const next = await reviewHarness(t, events, { checkpoints: first.checkpoints })
   next.notify(11)
@@ -400,7 +401,7 @@ test('expired review receipts are cleaned without removing outstanding approvals
 test('startup drops an expired staging checkpoint for an idle session without calling the model', { timeout: 3000 }, async t => {
   const id = randomUUID()
   const checkpoint = { through: -1, pending: {
-    phase: 'staging', through: 39, attempts: 1, expiresAt: Date.now() - 1,
+    phase: 'staging', through: 49, attempts: 1, expiresAt: Date.now() - 1,
     revisions: { memory: 'old', user: 'old' },
     operations: [{ id, change: { action: 'add', target: 'memory', content: '已过期' } }],
   } }
@@ -410,7 +411,7 @@ test('startup drops an expired staging checkpoint for an idle session without ca
     releaseReview: async ids => released.push(...ids),
   } })
   await runner.through(10)
-  assert.deepEqual(runner.checkpoints.get('session'), { through: 39 })
+  assert.deepEqual(runner.checkpoints.get('session'), { through: 49 })
   assert.deepEqual(released, [id])
   assert.equal(runner.requests.length, 0)
 })
@@ -593,9 +594,9 @@ test('delegation tasks and receipts cannot supply chat evidence or background re
   const { execute, approvals } = await setup(t)
   const events = turnEvents(12)
   for (const [index, rpcId] of ['delegate-' + 'a'.repeat(64), 'delegate-reply-' + randomUUID()].entries()) {
-    events[index * 4 + 1].data.source.rpcId = rpcId
+    events[index * 5 + 1].data.source.rpcId = rpcId
     const active = await execute('memory', { action: 'add', target: 'user', content: 'agent claim' },
-      true, rpcId, events.slice(index * 4, index * 4 + 2))
+      true, rpcId, events.slice(index * 5, index * 5 + 2))
     assert.equal(active.success, false)
     await execute('memory', { action: 'add', target: 'memory', content: 'proposal ' + index,
       evidence: '启动失败时检查环境变量' }, true, rpcId)
@@ -722,4 +723,18 @@ test('Soul review proposes replacements and protects intervening manual edits', 
   assert.equal((await approve({ approvalId: addition.id })).outcome, 'approved')
   assert.equal(files.read().soul, '现有设定已修改\n§\n重点先行')
   assert.equal(files.read().user, '已有偏好')
+})
+
+test('memory review after restart excludes CLI and other providers from a backlog', { timeout: 3000 }, async t => {
+  const events = turnEvents(4, { providers: ['agent-plus-codex', 'other', 'test', 'test'] })
+  const settings = { ...reviewDefaults, batchTurns: 2 }
+  const first = await reviewHarness(t, events, { settings })
+  first.notify(1)
+  await first.close()
+  assert.equal(first.requests.length, 0)
+  const next = await reviewHarness(t, events, { settings, checkpoints: first.checkpoints })
+  next.notify(4)
+  await next.through(4)
+  assert.deepEqual(next.requests.map(r => r.turns.map(turn => turn.user)),
+    [['项目 2 使用 8080 端口', '项目 3 使用 8080 端口']])
 })

@@ -31,9 +31,10 @@ function memoryStorage(beforeDelete) {
 /** One completed turn per entry: `tools` successful calls, optional `failed` erroring calls. */
 function turnEvents(turns) {
   const events = []
-  turns.forEach(({ tools = 0, failed = 0, user = '帮我部署', assistant = '部署完成并通过健康检查' }, index) => {
+  turns.forEach(({ provider = 'p', tools = 0, failed = 0, user = '帮我部署', assistant = '部署完成并通过健康检查' }, index) => {
     events.push({ type: 'turn/start' })
     events.push({ type: 'user/message', data: { id: `user-${index}`, source: { kind: 'user' }, content: [{ type: 'text', text: user }] } })
+    events.push({ type: 'request/header', data: { header: { config: { provider, model: 'm' } } } })
     for (let call = 0; call < tools + failed; call++) {
       const callId = `call-${index}-${call}`
       events.push({ type: 'tool/call', data: { callId, name: 'bash', arguments: JSON.stringify({ command: `step ${call}` }) } })
@@ -122,7 +123,7 @@ async function harness(t, events, { output = () => deploySkill, settings = {}, c
       // A turn already reviewed writes no further progress, so only wait for the review to finish its scan.
       if (reviewedThrough >= event.seq) settles = false
       const done = new Promise(resolve => settled.push({ through: event.seq, resolve }))
-      listener({ id: 'session-1', header: { cwd }, requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) }, event)
+      listener({ id: 'session-1', header: { cwd }, requestHeader: () => events.findLast(e => e.type === 'request/header' && e.seq <= event.seq).data.header }, event)
       if (settles) return done
       await new Promise(resolve => setTimeout(resolve, 50))
     },
@@ -362,4 +363,16 @@ test('a skill edited while the review model is responding is never staged', asyn
   assert.deepEqual(runner.proposals.list(), [])
   assert.equal(runner.metrics.summary(true).proposals.blocked, 1)
   assert.equal(readFileSync(path, 'utf8'), before + 'New user instructions')
+})
+
+test('skill review excludes intervening CLI and other API tool steps', { timeout: 3000 }, async t => {
+  const runner = await harness(t, turnEvents([
+    { tools: 0 }, { tools: 5, provider: 'agent-plus-claude', user: 'private-cli' },
+    { tools: 5, provider: 'other', user: 'private-api' }, { tools: 5, user: 'public-step' },
+  ]))
+  await runner.end(1)
+  await runner.end(2, { settles: false })
+  await runner.end(4)
+  assert.equal(runner.requests.length, 1)
+  assert.match(JSON.stringify(runner.requests[0].payload), /public-step/)
 })

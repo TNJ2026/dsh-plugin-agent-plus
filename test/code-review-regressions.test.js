@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -15,11 +15,9 @@ import { newsReview } from '../lib/prompt-cache/news-review.js'
 import { checkCitations } from '../lib/prompt-cache/web-evidence.js'
 import { scheduledOffload } from '../lib/prompt-cache/scheduled-offload.js'
 import { DeferringToolRoot, openToolSearchSettings, rankTools } from '../lib/tool-search.js'
-import { inspectSession, migrateSessionRows } from '../lib/session-observation.js'
+import { inspectSession, migrateSessionRows, reviewableTurns } from '../lib/session-observation.js'
 import { openManagedAgents } from '../lib/managed-agents.js'
 import { agentService } from '../lib/agent-service.js'
-import { redactText } from '../training/replay.js'
-import { readTrainingInput } from '../training/files.js'
 import { createBoard } from '../lib/kanban/board.js'
 import { openStore } from '../lib/kanban/store.js'
 import { taskFiles } from '../lib/kanban/files.js'
@@ -229,26 +227,6 @@ test('DeferringToolRoot tolerates fresh rules Map in constructor and rankTools m
   assert.equal(hits[0]?.name, 'do')
 })
 
-test('training redactText scrubs personal context and secrets, and readTrainingInput rejects spoofed ZIP originalSize', async t => {
-  const scrubbed = redactText('prefix <!-- dsh-personal-context:start -->secret bio<!-- dsh-personal-context:end --> key sk-1234567890abcdefghijklmnop')
-  assert.doesNotMatch(scrubbed, /secret bio/)
-  assert.doesNotMatch(scrubbed, /sk-1234567890/)
-
-  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-zip-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const zipPath = join(dir, 'spoof.zip')
-  writeFileSync(zipPath, Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]))
-  const fakeFflate = {
-    unzipSync: (_bytes, opts) => {
-      opts.filter({ name: 'session.v4.jsonl', originalSize: Number.NaN })
-      return { 'session.v4.jsonl': new Uint8Array(10) }
-    },
-  }
-  await assert.rejects(async () => {
-    for await (const _ of readTrainingInput(zipPath, 4, async () => fakeFflate)) { /* noop */ }
-  }, /128 MiB/)
-})
-
 test('kanban attachments are chmod 0o400, user update rejects execution edits on done tasks, and stop works while currentRunId is active', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ap-rev-kb-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -302,32 +280,6 @@ test('kanban attachments are chmod 0o400, user update rejects execution edits on
   assert.ok(store.tables.runs.get(runId).stop)
 })
 
-test('streaming ZIP entries without a declared size are read and still bounded by actual bytes', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-zip-stream-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const zipPath = join(dir, 'export.zip')
-  writeFileSync(zipPath, Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]))
-  const fflateWith = chunkSize => ({
-    UnzipInflate: class {},
-    Unzip: class {
-      constructor(onfile) { this.onfile = onfile }
-      register() {}
-      push() {
-        const file = { name: 'session.v4.jsonl', originalSize: undefined, start() {
-          file.ondata(null, new Uint8Array(chunkSize).fill(0x61), true)
-        }, terminate() {} }
-        this.onfile(file)
-      }
-    },
-  })
-  const chunks = []
-  for await (const text of readTrainingInput(zipPath, 4, async () => fflateWith(5))) chunks.push(text)
-  assert.deepEqual(chunks, ['aaaaa'])
-  await assert.rejects(async () => {
-    for await (const _ of readTrainingInput(zipPath, 4, async () => fflateWith(128 * 1024 * 1024 + 1))) { /* noop */ }
-  }, /128 MiB/)
-})
-
 test('review progress migrates visible sessions from the shared legacy domain', async () => {
   const storage = memoryStorage()
   const spec = { name: 'legacy_review', tables: { sessions: { valueSchema: { parse: value => value } } } }
@@ -369,4 +321,43 @@ test('request policy pruning removes the oldest references first', async t => {
   assert.ok(settings.requestPolicy(event(399)))
   const refs = [...policies.entries()].filter(([key]) => key.startsWith('message-policy-'))
   assert.equal(refs.length, 2000)
+})
+
+test('concurrent policy references share snapshot failure and a later retry restores both', async t => {
+  const rows = new Map()
+  let attempts = 0
+  const table = {
+    get: key => rows.get(key),
+    async put(key, value) {
+      if (key.startsWith('policy-') && ++attempts === 1) throw new Error('storage unavailable')
+      rows.set(key, value)
+    },
+  }
+  const settings = await openToolSearchSettings({ profileContext: { dir: 'test' },
+    storageDomain: { open: async () => ({ table: () => table, close() {} }) } }, true)
+  t.after(() => settings.close())
+  const policy = { enabled: true, rules: [], options: { tools: [], disclosure: 'summary', maxResults: 5, summaryMaxLength: 80 } }
+  const events = ['a', 'b'].map(id => ({ type: 'assistant/message', data: { message: { id } } }))
+  const save = () => events.map(event => settings.recordRequestPolicy(event, policy))
+  const results = await Promise.allSettled(save())
+  assert.deepEqual(results.map(r => r.reason?.message), ['storage unavailable', 'storage unavailable'])
+  assert.equal(rows.size, 0)
+  for (const event of events) assert.equal(settings.requestPolicy(event), undefined)
+  await Promise.all(save())
+  assert.equal(attempts, 2)
+  for (const event of events) assert.equal(settings.requestPolicy(event).enabled, true)
+})
+
+test('review requires a matching provider throughout the turn and carries unchanged headers forward', () => {
+  const header = provider => ({ type: 'request/header', data: { header: { config: { provider } } } })
+  const start = { type: 'turn/start' }, answer = { type: 'assistant/message' }, end = { type: 'turn/end' }
+  const events = [
+    start, answer, end,
+    start, header('agent-plus-codex'), answer, header('api'), answer, end,
+    start, answer, end,
+    start, header('agent-plus-agents'), answer, end,
+  ].map((event, seq) => ({ ...event, seq }))
+  const target = { seq: events.at(-1).seq, target: { provider: 'api' } }
+  assert.deepEqual([...reviewableTurns(events, -1, target)], [11])
+  assert.deepEqual([...reviewableTurns(events, 8, target)], [11])
 })

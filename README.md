@@ -4,7 +4,7 @@
 
 Agent Plus (`dsh-plugin-agent-plus`) adds long-term memory, reusable skills, and persistent agents to DeepSeek Harness (DSH). You can keep project knowledge separate from personal preferences and delegate work between agents.
 
-[Installation](#installation) · [Quick start](#quick-start) · [Personal Assistant and memory](#personal-assistant-and-memory) · [Managed agents](#managed-agents) · [Kanban](#kanban) · [Scheduled tasks](#scheduled-tasks) · [Skills and tools](#skills-and-tools) · [Training data export and batch runs](#training-data-export-and-batch-runs) · [Settings](#settings)
+[Installation](#installation) · [Quick start](#quick-start) · [Personal Assistant and memory](#personal-assistant-and-memory) · [Managed agents](#managed-agents) · [Kanban](#kanban) · [Scheduled tasks](#scheduled-tasks) · [Skills and tools](#skills-and-tools) · [Settings](#settings)
 
 [Prompt cache monitoring](docs/prompt-cache.zh-CN.md) is off by default. The settings card is hidden. Set `promptCache.mode` to `monitor` in the plugin config or use the settings API to track provider cache usage without additional requests. Legacy refresh configurations are treated as monitoring only.
 
@@ -374,15 +374,6 @@ These are the defaults in `cordis.patch.yml`.
 - `toolSearchMaxResults` caps the number of tools added per search. `toolSearchSummaryMaxLength` limits each description in characters.
 
 Each search adds a model round trip. New tools are appended to the list, keeping the system prompt and earlier request prefix stable for caching. Tool-specific instructions can still appear in the prompt before discovery. Sessions with Programmatic Tool Calling (PTC) keep the full tool list and log the reason.
-
-## Training data export and batch runs
-
-Convert a DSH Session ZIP or log to JSONL using the offline CLI. Give the exported trace to an agent to analyze a failure, or prepare examples for fine-tuning.
-
-- **Request traces (`trace`)** preserve model requests, tool calls, and outputs for debugging and regression tests.
-- **Supervised fine-tuning examples (`sft`)** use the assistant’s final output as the training target. Select high-quality examples before fine-tuning.
-
-SDK batch runs can also save compressed datasets. [Training export and batch run guide](docs/training.md)
 
 ## Settings
 
