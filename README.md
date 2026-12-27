@@ -12,6 +12,13 @@ dsh plugin --profile desktop add https://github.com/TNJ2026/dsh-plugin-agent-plu
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
 
+## 0.42.0
+
+- 加固工具搜索、CLI 适配器、委派、任务看板、记忆与技能管理、会话生命周期及并发控制。
+- 后台记忆、技能复盘按各轮实际使用的模型提供商隔离，修复智能体复盘及历史批次处理。
+- 移除离线训练数据导出；保留既有个人上下文、记忆、任务看板和定时任务功能。
+- 改进自动化运行时包验证及跨版本兼容性；发行包要求 Node.js 22.15+。
+
 ## 0.41.0
 
 - 支持在批准前编辑待审批记忆及适用条件；审批仅应用用户实际审阅的内容，过期审批需刷新后重新确认。

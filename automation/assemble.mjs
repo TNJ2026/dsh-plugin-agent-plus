@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -23,6 +23,7 @@ for (const [name, modulePath] of shippedPackages) {
   const { name: packageName, version, license, dsh: clientConfig } = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
   const manifest = { name: packageName, version, license, type: 'module', exports: { '.': './index.js' } }
   const peers = new Set()
+  rmSync(output, { recursive: true, force: true })
   mkdirSync(output, { recursive: true })
   if (clientConfig) {
     manifest.dsh = clientConfig
@@ -39,8 +40,9 @@ for (const [name, modulePath] of shippedPackages) {
   }
   const readBundle = filename => readFileSync(join(source, 'lib', filename), 'utf8')
   const emitHostModule = (filename, code) => {
-    for (const [, specifier] of code.matchAll(/^import .*? from ["']([^"']+)["']/gm)) {
-      if (specifier.startsWith('.') || isBuiltin(specifier)) continue
+    for (const match of code.matchAll(/(?:^|\n)\s*(?:import|export)[\s\S]*?\bfrom\s*["']([^"']+)["']|(?:^|\n)\s*import\s*["']([^"']+)["']/g)) {
+      const specifier = match[1] ?? match[2]
+      if (!specifier || specifier.startsWith('.') || isBuiltin(specifier)) continue
       peers.add(specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/'))
     }
     writeFileSync(join(output, filename), code)
