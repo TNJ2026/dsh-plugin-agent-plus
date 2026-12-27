@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { openTextFiles, ReservedMemoryMarkerError } from '../lib/text-files.js'
 import { approvedRecord, memoryRecords } from '../lib/memory-records.js'
@@ -14,8 +14,8 @@ import { chunk, targeted } from '../lib/prompt-cache/web-pages.js'
 import { newsReview } from '../lib/prompt-cache/news-review.js'
 import { checkCitations } from '../lib/prompt-cache/web-evidence.js'
 import { scheduledOffload } from '../lib/prompt-cache/scheduled-offload.js'
-import { DeferringToolRoot, rankTools } from '../lib/tool-search.js'
-import { inspectSession } from '../lib/session-observation.js'
+import { DeferringToolRoot, openToolSearchSettings, rankTools } from '../lib/tool-search.js'
+import { inspectSession, migrateSessionRows } from '../lib/session-observation.js'
 import { openManagedAgents } from '../lib/managed-agents.js'
 import { agentService } from '../lib/agent-service.js'
 import { redactText } from '../training/replay.js'
@@ -263,7 +263,6 @@ test('kanban attachments are chmod 0o400, user update rejects execution edits on
     workspaceForTask: () => 'w1',
     workspaceForSession: () => 'w1',
     workspaceExists: () => true,
-    hasWorkspaceSessions: () => true,
     ownerOf: () => ({ agentId, sessionId: 's1', ready: true }),
     canUseExisting: () => true,
     existingBusy: () => false,
@@ -301,4 +300,73 @@ test('kanban attachments are chmod 0o400, user update rejects execution edits on
   const stopped = await board.stop(randomUUID(), { id: created.task.id, runId }, { kind: 'user' })
   assert.ok(stopped.task)
   assert.ok(store.tables.runs.get(runId).stop)
+})
+
+test('streaming ZIP entries without a declared size are read and still bounded by actual bytes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-zip-stream-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const zipPath = join(dir, 'export.zip')
+  writeFileSync(zipPath, Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]))
+  const fflateWith = chunkSize => ({
+    UnzipInflate: class {},
+    Unzip: class {
+      constructor(onfile) { this.onfile = onfile }
+      register() {}
+      push() {
+        const file = { name: 'session.v4.jsonl', originalSize: undefined, start() {
+          file.ondata(null, new Uint8Array(chunkSize).fill(0x61), true)
+        }, terminate() {} }
+        this.onfile(file)
+      }
+    },
+  })
+  const chunks = []
+  for await (const text of readTrainingInput(zipPath, 4, async () => fflateWith(5))) chunks.push(text)
+  assert.deepEqual(chunks, ['aaaaa'])
+  await assert.rejects(async () => {
+    for await (const _ of readTrainingInput(zipPath, 4, async () => fflateWith(128 * 1024 * 1024 + 1))) { /* noop */ }
+  }, /128 MiB/)
+})
+
+test('review progress migrates visible sessions from the shared legacy domain', async () => {
+  const storage = memoryStorage()
+  const spec = { name: 'legacy_review', tables: { sessions: { valueSchema: { parse: value => value } } } }
+  const legacy = (await storage.open(spec)).table('sessions')
+  await legacy.put('mine', { through: 3 })
+  await legacy.put('other', { through: 9 })
+  const target = (await storage.open({ ...spec, name: 'legacy_review_profile' })).table('sessions')
+  const ctx = { get: name => name === 'sessionQuery' ? { inspectSession: async (id, read) => {
+    if (id !== 'mine') throw Object.assign(new Error('missing'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+    return read({ id })
+  } } : undefined }
+  await migrateSessionRows(ctx, storage, spec, 'legacy_review', target)
+  assert.deepEqual(target.get('mine'), { through: 3 })
+  assert.equal(target.get('other'), undefined)
+  assert.equal(legacy.get('mine'), undefined)
+  assert.deepEqual(legacy.get('other'), { through: 9 })
+})
+
+test('inspectSession reports a missing session query service as unavailable, not as a missing session', async () => {
+  await assert.rejects(inspectSession({ get: () => undefined }, 's1', () => true), { code: 'SESSION_QUERY_UNAVAILABLE' })
+})
+
+test('request policy pruning removes the oldest references first', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-policy-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const storage = memoryStorage()
+  const settings = await openToolSearchSettings({ profileContext: { dir }, storageDomain: storage }, true)
+  t.after(() => settings.close())
+  const policy = { enabled: true, rules: [], options: { tools: ['mcp__*'], disclosure: 'summary', maxResults: 5, summaryMaxLength: 80 } }
+  const event = i => ({ type: 'assistant/message', data: { message: { id: 'm' + i } } })
+  for (let i = 0; i < 200; i++) await settings.recordRequestPolicy(event(i), policy)
+  // Older references inserted later in storage order must still be pruned first.
+  const domain = await storage.open({ name: 'dsh_personal_tool_search_' + createHash('sha256').update(dir).digest('hex'),
+    tables: { policies: { valueSchema: { parse: value => value } } } })
+  const policies = domain.table('policies')
+  for (let i = 0; i < 2000; i++) await policies.put('message-policy-old' + i, { policyHash: 'gone', at: 1 })
+  for (let i = 200; i < 400; i++) await settings.recordRequestPolicy(event(i), policy)
+  assert.ok(settings.requestPolicy(event(0)))
+  assert.ok(settings.requestPolicy(event(399)))
+  const refs = [...policies.entries()].filter(([key]) => key.startsWith('message-policy-'))
+  assert.equal(refs.length, 2000)
 })

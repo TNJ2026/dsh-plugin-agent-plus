@@ -15,7 +15,9 @@ function unzipBounded(bytes, fflate, match) {
     let failure
     const unzipper = new Unzip(file => {
       if (failure || !match(file.name)) return
-      if (!Number.isSafeInteger(file.originalSize) || file.originalSize < 0 || file.originalSize > maxBytes) {
+      // Entries written with a data descriptor have no declared size here;
+      // the running total in ondata still bounds them.
+      if (Number.isSafeInteger(file.originalSize) && file.originalSize > maxBytes) {
         failure = new Error('Expanded Session logs exceed the 128 MiB limit.')
         return
       }
