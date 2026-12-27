@@ -398,3 +398,32 @@ test('a stored policy snapshot is reused without another queued snapshot write',
   assert.equal(writes.filter(key => key.startsWith('policy-')).length, 1)
   assert.equal(settings.requestPolicy(event('b')).enabled, true)
 })
+
+test('a policy reference made while a prune is deleting its snapshot rewrites the snapshot', async t => {
+  const rows = new Map()
+  let snapshotS
+  const deleting = Promise.withResolvers(), release = Promise.withResolvers()
+  const table = {
+    get: key => rows.get(key), entries: () => rows.entries(),
+    async put(key, value) { rows.set(key, value) },
+    async delete(key) {
+      if (key === snapshotS) { deleting.resolve(); await release.promise }
+      rows.delete(key)
+    },
+  }
+  const settings = await openToolSearchSettings({ profileContext: { dir: 'test' },
+    storageDomain: { open: async () => ({ table: () => table, close() {} }) } }, true)
+  t.after(() => settings.close())
+  const policy = tools => ({ enabled: true, rules: [], options: { tools, disclosure: 'summary', maxResults: 5, summaryMaxLength: 80 } })
+  const event = id => ({ type: 'assistant/message', data: { message: { id } } })
+  await settings.recordRequestPolicy(event('old'), policy(['s']))
+  snapshotS = [...rows.keys()].find(key => key.startsWith('policy-'))
+  for (let index = 1; index < 2199; index++) await settings.recordRequestPolicy(event('t' + index), policy([]))
+  // The 2200th reference starts a prune that drops "old" and then its snapshot.
+  const pruning = settings.recordRequestPolicy(event('t2199'), policy([]))
+  await deleting.promise
+  const late = settings.recordRequestPolicy(event('new'), policy(['s']))
+  release.resolve()
+  await Promise.all([pruning, late])
+  assert.deepEqual(settings.requestPolicy(event('new'))?.options?.tools, ['s'])
+})

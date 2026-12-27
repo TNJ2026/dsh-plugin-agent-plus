@@ -764,3 +764,16 @@ test('turns no reviewer may read advance the checkpoint instead of being rescann
   await runner.through(3)
   assert.equal(runner.requests.length, 0)
 })
+
+test('a batch saved before per-turn targets is split by provider when it resumes', { timeout: 3000 }, async t => {
+  const providers = ['a', 'b', ...Array(9).fill('a'), 'b']
+  const events = turnEvents(12, { user: index => `${providers[index]}-turn-${index}`, providers })
+  // The older release filtered by the latest provider and saved A0..A10 as one batch.
+  const checkpoints = new Map([['session', { through: -1, pending: { phase: 'model', through: 54, attempts: 1 } }]])
+  const runner = await reviewHarness(t, events, { checkpoints })
+  runner.notify(12)
+  await runner.through(11)
+  assert.deepEqual(runner.wire.map(request => request.provider), ['a', 'b', 'a'])
+  assert.deepEqual(runner.requests.map(r => r.turns.map(turn => turn.user)),
+    [['a-turn-0'], ['b-turn-1'], Array.from({ length: 9 }, (_, index) => `a-turn-${index + 2}`)])
+})
