@@ -2,15 +2,22 @@
 
 这是 Agent Plus 的插件市场发行分支，包含预构建的定时任务运行文件。使用 [dsh-market](https://github.com/dsh-market/dsh-market) 的已安装页检查并更新。
 
-使用 Desktop 配套的 DSH CLI 安装，保留分支名以跟踪后续发行版本。
+建议在 DSH Market 安装或更新，或使用固定的 GitHub Release 下载地址。Desktop 使用配套 CLI：
 
 ```sh
-dsh plugin --profile desktop add 'github:TNJ2026/dsh-plugin-agent-plus#release'
+dsh plugin --profile desktop add https://github.com/TNJ2026/dsh-plugin-agent-plus/releases/latest/download/dsh-plugin-agent-plus.tgz
 ```
 
-重启 Desktop，在插件市场的已安装页检查更新，选择 Agent Plus 的更新按钮。升级沿用当前配置档案。无需卸载插件或清空个人上下文。直接安装本地压缩包会切换来源，停止跟踪本分支。
+重启 Desktop 后，在插件市场的已安装页检查更新。旧 npm、Git 分支和本地文件安装与 GitHub Release URL 是不同安装来源，已有其他来源的安装需明确切换；无需清空个人上下文。
 
 [使用说明和源码](https://github.com/TNJ2026/dsh-plugin-agent-plus/blob/main/README.zh-CN.md)
+
+## 0.41.0
+
+- 支持在批准前编辑待审批记忆及适用条件；审批仅应用用户实际审阅的内容，过期审批需刷新后重新确认。
+- 统一工作区主目录解析，适配环境注册表；不可用的环境不会被错误归属。
+- 智能体配置表单中的 CLI 原生权限选项仅显示一次。
+- 修复发行包的个人助手预设导出，保证标准模式继承入口可加载。
 
 ## 0.40.0
 
