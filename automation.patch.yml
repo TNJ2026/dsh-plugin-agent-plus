@@ -1,21 +1,21 @@
 - id: schedule
-  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+  disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; } catch { return false; } })()"
 - id: api-remotes
-  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+  disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; } catch { return false; } })()"
 - id: ui-primitives
-  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+  disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; } catch { return false; } })()"
 - id: ui-schedule
-  disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; })()"
+  disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion === '0.2.3-alpha.4'; } catch { return false; } })()"
 - insert:
     - id: personal-schedule
       name: ./automation/runtime/schedule/index.js
-      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+      disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; } catch { return true; } })()"
     - id: personal-schedule-remotes
       name: ./automation/runtime/remotes/index.js
-      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+      disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; } catch { return true; } })()"
     - id: personal-schedule-primitives
       name: ./automation/runtime/primitives/index.js
-      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+      disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; } catch { return true; } })()"
     - id: personal-schedule-ui
       name: ./automation/runtime/ui/index.js
-      disabled: !!js "(() => { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule('node:module').createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; })()"
+      disabled: !!js "(() => { try { const anchor = ctx.get('profileContext')?.installAnchor; const requireVersion = anchor && process.getBuiltinModule?.('node:module')?.createRequire(anchor)(anchor).version; return requireVersion !== '0.2.3-alpha.4'; } catch { return true; } })()"

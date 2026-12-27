@@ -8,7 +8,7 @@ export function fromAnchor(anchor) {
     try {
       file = require.resolve(name)
     } catch (error) {
-      if (name !== '@deepseek-ai/dsh-session-data' || error.code !== 'MODULE_NOT_FOUND') throw error
+      if (!['@deepseek-ai/dsh-session-data', '@deepseek-ai/cordis'].includes(name) || error.code !== 'MODULE_NOT_FOUND') throw error
       file = createRequire(require.resolve('@deepseek-ai/dsh-session-store')).resolve(name)
     }
     return import(pathToFileURL(file).href)

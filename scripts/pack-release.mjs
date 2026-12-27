@@ -30,9 +30,12 @@ try {
   if (manifest.name !== name || manifest.version !== version) {
     throw new Error(`Tag ${tag} must contain package ${name}@${version}.`)
   }
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  const result = JSON.parse(execFileSync(npm, ['pack', '--json', '--pack-destination', scratch], {
-    cwd: source, encoding: 'utf8', shell: process.platform === 'win32',
+  const npmExec = process.env.npm_execpath
+  const [cmd, args] = npmExec
+    ? [process.execPath, [npmExec, 'pack', '--json', '--pack-destination', scratch]]
+    : [process.platform === 'win32' ? 'npm.cmd' : 'npm', ['pack', '--json', '--pack-destination', scratch]]
+  const result = JSON.parse(execFileSync(cmd, args, {
+    cwd: source, encoding: 'utf8',
   }))
   const [packed] = Array.isArray(result) ? result : Object.values(result)
   if (!packed || packed.name !== name || packed.version !== version || packed.filename !== names[0]) {
@@ -42,8 +45,10 @@ try {
   for (const path of [
     'package.json', 'lib/index.js', 'lib/client.js', 'cordis.patch.yml', 'automation.patch.yml',
     'automation/runtime/schedule/index.js', 'automation/runtime/schedule/service.js',
-    'automation/runtime/schedule/typert.host.js', 'automation/runtime/remotes/client.js',
-    'automation/runtime/primitives/client.js', 'automation/runtime/ui/client.js',
+    'automation/runtime/schedule/typert.host.js', 'automation/runtime/schedule/package.json',
+    'automation/runtime/remotes/index.js', 'automation/runtime/remotes/client.js', 'automation/runtime/remotes/package.json',
+    'automation/runtime/primitives/index.js', 'automation/runtime/primitives/client.js', 'automation/runtime/primitives/package.json',
+    'automation/runtime/ui/index.js', 'automation/runtime/ui/client.js', 'automation/runtime/ui/package.json',
   ]) {
     if (!files.has(path)) throw new Error('Missing packed runtime file: ' + path)
   }

@@ -7,18 +7,20 @@ import { readSessionLog, trainingRows } from './replay.js'
 import { readTrainingInput, writeRows } from './files.js'
 
 const usage = `Usage:
-  node training/cli.js export --input PATH [--input PATH] --output PATH [--format trace|sft] [--descendants]
+  node training/cli.js export --input PATH [--input PATH] --output PATH [--format trace|sft] [--descendants] [--allow-unredacted]
   node training/cli.js batch --input PROMPTS.jsonl --output NEW_DIRECTORY --home DSH_HOME
     [--format trace|sft] [--concurrency 1..8] [--provider ID] [--model ID] [--profile NAME]
-    [--patch FILE] [--cwd DIRECTORY] [--max-tokens N]
+    [--patch FILE] [--cwd DIRECTORY] [--max-tokens N] [--allow-unredacted]
   Both commands accept --runtime /absolute/path/to/package.json to use an existing SDK installation.
-  Output files ending in .gz are gzip compressed.`
+  Output files ending in .gz are gzip compressed.
+  Personal context sections and common credentials are redacted by default; pass --allow-unredacted to disable.`
 
-const cli = parseArgs({ allowPositionals: true, options: {
+const cliOptions = {
   input: { type: 'string', multiple: true },
   output: { type: 'string' },
   format: { type: 'string', default: 'trace' },
   descendants: { type: 'boolean' },
+  'allow-unredacted': { type: 'boolean' },
   runtime: { type: 'string' },
   home: { type: 'string' },
   concurrency: { type: 'string', default: '1' },
@@ -29,7 +31,7 @@ const cli = parseArgs({ allowPositionals: true, options: {
   cwd: { type: 'string' },
   'max-tokens': { type: 'string' },
   help: { type: 'boolean', short: 'h' },
-} })
+}
 
 function positiveInteger(value, max) {
   const number = Number(value)
@@ -42,8 +44,15 @@ function positiveInteger(value, max) {
 async function readPrompts(path) {
   const text = await readFile(path, 'utf8')
   const ids = new Set()
-  return text.trimEnd().split('\n').map((line, index) => {
-    const { id, prompt } = JSON.parse(line)
+  const lines = text.split('\n').map(line => line.trim()).filter(Boolean)
+  if (!lines.length) throw new Error('Prompt file is empty.')
+  return lines.map((line, index) => {
+    let parsed
+    try { parsed = JSON.parse(line) } catch { throw new Error('Invalid JSON at line ' + (index + 1)) }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid prompt object at line ' + (index + 1))
+    }
+    const { id, prompt } = parsed
     if (typeof id !== 'string' || !id.trim() || ids.has(id)
       || typeof prompt !== 'string' || !prompt.trim() || prompt.trimStart().startsWith('/')) {
       throw new Error('Invalid or duplicate prompt at line ' + (index + 1))
@@ -54,6 +63,7 @@ async function readPrompts(path) {
 }
 
 async function runBatch(values, load, runtime) {
+  if (values.descendants) throw new Error('--descendants is only valid for the export command.')
   if (values.input.length !== 1 || !values.home) throw new Error('Batch needs exactly one input and an explicit --home.')
   const concurrency = positiveInteger(values.concurrency, 8)
   const maxTokens = values['max-tokens'] === undefined ? undefined : positiveInteger(values['max-tokens'], Number.MAX_SAFE_INTEGER)
@@ -66,7 +76,7 @@ async function runBatch(values, load, runtime) {
   await writeFile(patch, JSON.stringify([{ id: 'session-persistence-jsonl', config: { root: logRoot } }]), { mode: 0o600 })
   const harness = new DeepSeekHarness({
     dshHome: resolve(values.home), cwd: resolve(values.cwd ?? '.'), profile: values.profile,
-    patches: [...values.patch ?? [], patch], provider: values.provider, model: values.model, maxTokens,
+    patches: [...(values.patch ?? []).map(file => resolve(file)), patch], provider: values.provider, model: values.model, maxTokens,
   })
   const results = new Array(prompts.length)
   let next = 0
@@ -85,7 +95,7 @@ async function runBatch(values, load, runtime) {
             status: result.finishReason === 'completed' ? 'completed' : 'failed',
           }
         } catch (error) {
-          results[index] = { id: item.id, sessionId: session.id, status: 'failed', error: error.name ?? 'Error' }
+          results[index] = { id: item.id, sessionId: session.id, status: 'failed', error: (error.name ?? 'Error') + (error.message ? ': ' + String(error.message).slice(0, 200) : '') }
         }
       }
     }))
@@ -100,10 +110,12 @@ async function runBatch(values, load, runtime) {
     throw error
   })) {
     if (entry.isFile() && (entry.name === filename || entry.name === filename + '.zstd')) {
-      paths.set(basename(entry.parentPath), join(entry.parentPath, entry.name))
+      const id = basename(entry.parentPath)
+      if (!paths.has(id) || entry.name === filename) paths.set(id, join(entry.parentPath, entry.name))
     }
   }
 
+  const redact = !values['allow-unredacted']
   async function* rows() {
     for (const result of results) {
       if (result.status !== 'completed') continue
@@ -119,7 +131,7 @@ async function runBatch(values, load, runtime) {
         const samples = []
         for await (const log of readTrainingInput(path, runtime.SESSION_FORMAT_VERSION)) {
           samples.push(...trainingRows(readSessionLog(log, runtime), runtime, {
-            format: values.format, onSkip: item => skips.push(item.reason),
+            format: values.format, redact, onSkip: item => skips.push(item.reason),
           }))
         }
         result.rows = samples.length
@@ -140,11 +152,16 @@ async function runBatch(values, load, runtime) {
 }
 
 async function main() {
-  const { values, positionals } = cli
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: cliOptions })
   const [command] = positionals
   if (values.help) { console.log(usage); return }
   if (positionals.length !== 1 || !['export', 'batch'].includes(command)
     || !values.input?.length || !values.output || !['trace', 'sft'].includes(values.format)) throw new Error(usage)
+  if (command === 'export') {
+    for (const flag of ['home', 'provider', 'model', 'patch', 'cwd', 'max-tokens']) {
+      if (values[flag] !== undefined) throw new Error(`--${flag} is only valid for the batch command.`)
+    }
+  }
   const load = fromAnchor(values.runtime ? resolve(values.runtime) : import.meta.url)
   const runtime = await loadReplay(load)
   try {
@@ -158,13 +175,14 @@ async function main() {
 async function exportSessions(values, load, runtime) {
   let skipped = 0
   const sessions = new Set()
+  const redact = !values['allow-unredacted']
   async function* rows() {
     for (const path of values.input) {
       for await (const text of readTrainingInput(path, runtime.SESSION_FORMAT_VERSION, () => load('fflate'), values.descendants)) {
         const log = readSessionLog(text, runtime)
         if (sessions.has(log.header.id)) continue
         sessions.add(log.header.id)
-        yield* trainingRows(log, runtime, { format: values.format, onSkip: () => skipped++ })
+        yield* trainingRows(log, runtime, { format: values.format, redact, onSkip: () => skipped++ })
       }
     }
   }

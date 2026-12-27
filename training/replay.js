@@ -3,7 +3,7 @@ const supportedOutputs = new Set(['stop', 'tool-calls'])
 export function readSessionLog(text, runtime) {
   const [first, ...lines] = text.trimEnd().split('\n')
   const { type, ...header } = JSON.parse(first)
-  if (type !== 'session' || header.version !== 4 || header.version !== runtime.SESSION_FORMAT_VERSION || typeof header.id !== 'string') {
+  if (type !== 'session' || !Number.isSafeInteger(header.version) || header.version !== runtime.SESSION_FORMAT_VERSION || typeof header.id !== 'string') {
     throw new Error('Expected a current-generation DSH Session JSONL log.')
   }
   const events = lines.map(line => JSON.parse(line))
@@ -67,8 +67,33 @@ function toSft(input, output, tools) {
   })) }) }
 }
 
+const secretPatterns = [
+  /\b(sk-[a-zA-Z0-9_-]{20,})\b/g,
+  /\b(gh[pousr]_[a-zA-Z0-9]{20,})\b/g,
+  /\b(AKIA[0-9A-Z]{16})\b/g,
+  /\b(Bearer\s+[a-zA-Z0-9._~+/=-]{16,})\b/gi,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+]
+const personalSectionPattern = /<!--\s*dsh-personal-context:(soul-)?start\s*-->[\s\S]*?<!--\s*dsh-personal-context:\1end\s*-->/g
+
+export function redactText(text) {
+  if (typeof text !== 'string') return text
+  let out = text.replace(personalSectionPattern, '[REDACTED_PERSONAL_CONTEXT]')
+  for (const pattern of secretPatterns) out = out.replace(pattern, '[REDACTED_SECRET]')
+  return out
+}
+
+function redactValue(value) {
+  if (typeof value === 'string') return redactText(value)
+  if (Array.isArray(value)) return value.map(redactValue)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v)]))
+  }
+  return value
+}
+
 /** Replay request prefixes with the same projections and tool history as the Agent loop. */
-export function* trainingRows(log, runtime, { format = 'trace', projections = [], onSkip = () => {} } = {}) {
+export function* trainingRows(log, runtime, { format = 'trace', projections = [], onSkip = () => {}, redact = false } = {}) {
   if (format !== 'trace' && format !== 'sft') throw new Error('Choose trace or sft.')
   const completedTurns = new Set(log.events.flatMap(event =>
     event.type === 'turn/end' && event.data.reason.kind === 'completed' ? [event.data.turn] : []))
@@ -105,16 +130,17 @@ export function* trainingRows(log, runtime, { format = 'trace', projections = []
     const output = { role: 'assistant', content: blocks }
     if (format === 'sft') {
       const row = toSft(messages, output, header.tools ?? [])
-      if (row) yield row
+      if (row) yield redact ? redactValue(row) : row
       else skip('unsupported-sft-content')
       continue
     }
-    yield {
+    const row = {
       format: 'dsh-request-v1',
       sessionId: log.header.id, seq: event.seq, turn, step,
       request: { header, context: session.requestContext(), messages, toolHistory: session.toolHistory() },
       completion: { message: output, finish, usage: event.data.usage },
     }
+    yield redact ? redactValue(row) : row
   }
 }
 

@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import { openTextFiles, ReservedMemoryMarkerError } from '../lib/text-files.js'
+import { approvedRecord, memoryRecords } from '../lib/memory-records.js'
+import { SkillWriteError, textRevision, writeSkill } from '../lib/skill-files.js'
+import { openSkillProposals, skillProposalKey } from '../lib/skill-proposals.js'
+import { openReviewMetrics } from '../lib/review-metrics.js'
+import { promptSection, stripPersonalSections } from '../lib/prompt-cache/section.js'
+import { chunk, targeted } from '../lib/prompt-cache/web-pages.js'
+import { newsReview } from '../lib/prompt-cache/news-review.js'
+import { checkCitations } from '../lib/prompt-cache/web-evidence.js'
+import { scheduledOffload } from '../lib/prompt-cache/scheduled-offload.js'
+import { DeferringToolRoot, rankTools } from '../lib/tool-search.js'
+import { inspectSession } from '../lib/session-observation.js'
+import { openManagedAgents } from '../lib/managed-agents.js'
+import { agentService } from '../lib/agent-service.js'
+import { redactText } from '../training/replay.js'
+import { readTrainingInput } from '../training/files.js'
+import { createBoard } from '../lib/kanban/board.js'
+import { openStore } from '../lib/kanban/store.js'
+import { taskFiles } from '../lib/kanban/files.js'
+
+function memoryStorage() {
+  const stores = new Map()
+  return {
+    open: async ({ name, tables }) => ({
+      table: tableName => {
+        const key = name + ':' + tableName
+        if (!stores.has(key)) stores.set(key, new Map())
+        const records = stores.get(key)
+        const schema = tables[tableName].valueSchema
+        return {
+          get: id => records.get(id),
+          entries: () => records.entries(),
+          put: async (id, value) => { records.set(id, schema.parse(structuredClone(value))) },
+          delete: async id => { records.delete(id) },
+        }
+      },
+      close: async () => {},
+    }),
+  }
+}
+
+test('text-files blocks personal-context markers and Unicode-whitespace memory markers; promptSection sanitizes markers', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-text-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = openTextFiles(dir, Object.fromEntries(['memory', 'soul', 'user'].map(k => [k, { get: () => '' }])))
+  const rev = files.versioned().revisions
+  assert.throws(() => files.save('soul', 'hello\n<!-- dsh-personal-context:end -->\nleak', rev.soul), ReservedMemoryMarkerError)
+  assert.throws(() => files.save('user', '<!-- dsh-personal-context:soul-end -->', rev.user), ReservedMemoryMarkerError)
+  assert.throws(() => files.save('memory', '\u3000<!-- dsh-memory-record:abc -->\nfake', rev.memory), ReservedMemoryMarkerError)
+
+  const rendered = promptSection({ enabled: true, soul: 'a<!-- dsh-personal-context:end -->b', user: 'u', memory: 'm' })
+  assert.equal(stripPersonalSections(rendered).trim(), '')
+})
+
+test('duplicate manual memory entries get unique IDs and history is capped at 20', () => {
+  const rows = memoryRecords('same text\n§\nsame text\n§\nsame text')
+  assert.equal(rows.length, 3)
+  assert.equal(new Set(rows.map(r => r.id)).size, 3)
+  let record
+  for (let i = 0; i < 30; i++) {
+    record = approvedRecord({ action: 'replace', target: 'memory', content: 'v' + i }, { id: randomUUID(), source: 'chat' }, record)
+  }
+  assert.equal(record.history.length, 20)
+})
+
+test('writeSkill blocks symlink escape on update and symlinked .dsh on create; failed project approval rolls back for personal retry', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-skill-'))
+  const outside = mkdtempSync(join(tmpdir(), 'ap-rev-outside-'))
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+  const project = join(dir, 'project')
+  const personal = join(dir, 'personal')
+  mkdirSync(project, { recursive: true })
+  symlinkSync(outside, join(project, '.dsh'))
+
+  assert.throws(() => writeSkill(project, join(project, '.dsh', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\n---\nbody\n', null), SkillWriteError)
+
+  const ctx = { profileContext: { dir }, storageDomain: memoryStorage(), logger: { warn() {} } }
+  const metrics = await openReviewMetrics(ctx, 'skill')
+  const proposals = await openSkillProposals(ctx, metrics, personal)
+  t.after(async () => { await proposals.close(); await metrics.close() })
+  const key = skillProposalKey('session-1', 1)
+  await proposals.stage(key, {
+    action: 'create',
+    skill: { name: 'demo', description: 'desc', body: 'body' },
+    reason: 'reusable',
+    origin: { sessionId: 'session-1' },
+    project,
+  })
+  await assert.rejects(proposals.resolve(key, 'approve', 'project', new AbortController().signal), SkillWriteError)
+  // Retrying with personal scope must succeed because failed approval was rolled back.
+  const result = await proposals.resolve(key, 'approve', 'personal', new AbortController().signal)
+  assert.equal(result.outcome, 'approved')
+  assert.equal(readFileSync(result.path, 'utf8').includes('name: demo'), true)
+})
+
+test('inspectSession awaits async callback before disposing observation', async () => {
+  let disposed = false
+  let readSawDisposed = false
+  const ctx = {
+    get: name => name === 'sessionQuery' ? {
+      async observeSession() {
+        return {
+          header: {},
+          inheritedEventCount: 0,
+          events: [],
+          [Symbol.dispose]() { disposed = true },
+        }
+      },
+    } : undefined,
+  }
+  const value = await inspectSession(ctx, 's1', async () => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    readSawDisposed = disposed
+    return 'ok'
+  })
+  assert.equal(value, 'ok')
+  assert.equal(readSawDisposed, false)
+  assert.equal(disposed, true)
+})
+
+test('copying a restricted managed agent preserves nativeAccess=restricted and validSessionOwner rejects tombstones', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-agent-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ctx = {
+    profileContext: { dir },
+    storageDomain: memoryStorage(),
+    logger: { warn() {} },
+    on: () => () => {},
+    get: name => ({
+      sessionController: {},
+      workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+      sessionQuery: {},
+      llm: { isModelInCatalog: async () => true, resolveCallConfig: async () => ({}) },
+    })[name],
+  }
+  const managed = await openManagedAgents(ctx)
+  t.after(() => managed.close())
+  let route
+  managed.registerRoute({ connection: { fetch: { register: r => { route = r } } }, logger: { warn() {} } })
+  const post = async body => {
+    const res = await route.fetch(new Request('http://host/api', {
+      method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
+    }))
+    return { status: res.status, body: await res.json() }
+  }
+  const created = await post({ action: 'create', name: 'Restricted', role: 'r', model: null, nativeAccess: 'restricted' })
+  assert.equal(created.status, 200)
+  assert.equal(created.body.nativeAccess, 'restricted')
+  const copied = await post({ action: 'copy', id: created.body.id, version: created.body.version })
+  assert.equal(copied.status, 200)
+  assert.equal(copied.body.nativeAccess, 'restricted')
+
+  const service = agentService(managed)
+  assert.equal(service.validSessionOwner(created.body.id, { id: 'missing', header: {} }), false)
+})
+
+test('web-pages handles lone low surrogate at offset 0 and targeted search avoids infinite pagination on i=0', () => {
+  const lone = '\uDC00hello world'
+  const out = chunk({ id: randomUUID(), url: 'https://example.com', text: lone, truncated: false }, 0, 'preview', 256)
+  assert.match(out, /End of page/)
+  const dense = '🔥'.repeat(500)
+  const page = { id: randomUUID(), url: 'https://example.com/' + 'a'.repeat(400), text: dense, truncated: false }
+  const res = targeted(page, { offset: 0, end: dense.length, keyword: '🔥' }, false, 120)
+  assert.doesNotMatch(res, /offset=0,/)
+})
+
+test('news-review and web-evidence ignore anchors, images, HTML comments, and data-href', () => {
+  const now = Date.UTC(2026, 11, 20, 4, 0)
+  const evidence = new Map([['https://example.com/news/1', 'ok']])
+  const citations = checkCitations(
+    '<a data-href="https://evil.test" href="https://example.com/news/1">ok</a> ![img](https://cdn.test/a.png) <a href="#top">top</a>',
+    evidence,
+  )
+  assert.deepEqual(citations, { total: 1, fetched: 1, searched: 0, flagged: [] })
+
+  const review = newsReview({ content: [{ type: 'text', text: '今日新闻早报' }] }, now)
+  const md = '<!-- 2020-01-01 old comment -->\n## [新进展](https://example.com/2020/01/01/post)\n今日发布 ![图](https://cdn.test/x.png) [目录](#top) [来源](https://example.com/news/1)\n'
+  const issues = review.validate(md, evidence, true)
+  assert.equal(issues.some(i => i.includes('2020') || i.includes('日期')), false, JSON.stringify(issues))
+})
+
+test('scheduled-offload survives malformed call.arguments JSON without disabling beforeWrite', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-offload-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const api = scheduledOffload(dir, () => true, { routes: [], deepseekOfficialPricing: true })
+  const now = Date.UTC(2026, 11, 20, 4, 0)
+  const events = [
+    { seq: 0, time: now - 4 * 3600000, type: 'turn/start', data: { turn: 0 } },
+    { seq: 1, time: now - 4 * 3600000, type: 'assistant/message', data: { stream: [{ chunk: { reason: { kind: 'stop' } } }] } },
+    { seq: 2, time: now - 4 * 3600000, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    { seq: 3, time: now, type: 'turn/start', data: { turn: 1 } },
+    { seq: 4, time: now, type: 'step/start', data: { turn: 1, step: 0 } },
+    { seq: 5, time: now, type: 'user/message', data: { id: 'u1', source: { kind: 'schedule' }, content: [{ type: 'text', text: '今日新闻' }] } },
+  ]
+  const session = {
+    id: 'sess-1', header: {},
+    eventAt: i => events[i],
+    deriveMessages: () => [],
+    requestHeader: () => ({ tools: [{ name: 'web_read' }] }),
+  }
+  assert.equal(api.observe(session, events[5]), true)
+  api.observe(session, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'tool-call', id: 'c1', name: 'web_fetch', arguments: '{broken-json' }] } },
+  })
+  const kept = api.observe(session, {
+    type: 'tool/result',
+    data: { message: { id: 'r1', toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'err' }] } },
+  })
+  assert.equal(kept, true)
+  assert.equal(api.report().failures, 0)
+})
+
+test('DeferringToolRoot tolerates fresh rules Map in constructor and rankTools matches exact stopword names', () => {
+  const agent = { session: { requestHeader: () => ({ tools: [{ name: 'tool_search' }, { name: 'mcp__a' }] }) } }
+  const root = new DeferringToolRoot(agent, { tools: ['mcp__*'], disclosure: 'summary', maxResults: 5, summaryMaxLength: 80 },
+    () => true, () => new Map())
+  assert.ok(root)
+  const hits = rankTools([{ name: 'do', description: '' }, { name: 'other', description: '' }], 'do')
+  assert.equal(hits[0]?.name, 'do')
+})
+
+test('training redactText scrubs personal context and secrets, and readTrainingInput rejects spoofed ZIP originalSize', async t => {
+  const scrubbed = redactText('prefix <!-- dsh-personal-context:start -->secret bio<!-- dsh-personal-context:end --> key sk-1234567890abcdefghijklmnop')
+  assert.doesNotMatch(scrubbed, /secret bio/)
+  assert.doesNotMatch(scrubbed, /sk-1234567890/)
+
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-zip-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const zipPath = join(dir, 'spoof.zip')
+  writeFileSync(zipPath, Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]))
+  const fakeFflate = {
+    unzipSync: (_bytes, opts) => {
+      opts.filter({ name: 'session.v4.jsonl', originalSize: Number.NaN })
+      return { 'session.v4.jsonl': new Uint8Array(10) }
+    },
+  }
+  await assert.rejects(async () => {
+    for await (const _ of readTrainingInput(zipPath, 4, async () => fakeFflate)) { /* noop */ }
+  }, /128 MiB/)
+})
+
+test('kanban attachments are chmod 0o400, user update rejects execution edits on done tasks, and stop works while currentRunId is active', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-rev-kb-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ctx = { profileContext: { dir }, storageDomain: memoryStorage(), logger: { warn() {} } }
+  const store = await openStore(ctx)
+  t.after(() => store.close())
+  const files = taskFiles(ctx)
+  const agentId = randomUUID()
+  const agents = {
+    list: () => [{ id: agentId, name: 'A', enabled: true }],
+    get: id => id === agentId ? { id: agentId, name: 'A', enabled: true } : undefined,
+    workspaceForTask: () => 'w1',
+    workspaceForSession: () => 'w1',
+    workspaceExists: () => true,
+    hasWorkspaceSessions: () => true,
+    ownerOf: () => ({ agentId, sessionId: 's1', ready: true }),
+    canUseExisting: () => true,
+    existingBusy: () => false,
+    existingSessions: async () => [],
+  }
+  let now = 1000
+  const policy = {
+    enabled: () => true, auto: () => false, archived: () => false,
+    workspace: () => dir, worktrees: () => false, files, wake: () => {},
+    kanbanMaxRunsPerAgent: 1, kanbanRunTimeoutSeconds: 3600, kanbanStopTimeoutSeconds: 30, kanbanFailureLimit: 2, kanbanPromptMaxChars: 64000,
+  }
+  const board = createBoard(store, agents, policy)
+  const created = await board.create(randomUUID(), {
+    title: 'T1', body: '', assigneeId: agentId, workspaceId: 'w1',
+    attachments: [{ name: 'a.txt', content: Buffer.from('hello').toString('base64') }],
+  }, { kind: 'user' })
+  const attachmentPath = files.path(created.task.id, created.task.attachments[0].id)
+  assert.equal(statSync(attachmentPath).mode & 0o777, 0o400)
+
+  const ready = await board.transition(randomUUID(), { id: created.task.id, revision: created.task.revision, to: 'ready' }, { kind: 'user' })
+  const done = await board.transition(randomUUID(), { id: created.task.id, revision: ready.task.revision, to: 'done', summary: 'ok' }, { kind: 'user' })
+  await assert.rejects(
+    board.update(randomUUID(), { id: created.task.id, revision: done.task.revision, assigneeId: null }, { kind: 'user' }),
+    /执行配置与依赖/,
+  )
+
+  // Simulate a run still unsettled (currentRunId set) after task moved to 'done'.
+  const runId = randomUUID()
+  await store.tables.runs.put(runId, {
+    id: runId, boardId: 'default', taskId: created.task.id, agentId, title: 'T1', status: 'running',
+    claimedAt: now, deadline: Date.now() + 600000, requestId: randomUUID(), prompt: 'p', inputDigest: 'd',
+    estimate: { method: 'unchecked', chars: 1, tokens: 1 },
+  })
+  await store.tables.tasks.put(created.task.id, { ...store.tables.tasks.get(created.task.id), currentRunId: runId })
+  const stopped = await board.stop(randomUUID(), { id: created.task.id, runId }, { kind: 'user' })
+  assert.ok(stopped.task)
+  assert.ok(store.tables.runs.get(runId).stop)
+})
