@@ -289,7 +289,9 @@ test(
     assert.ok((await recall({ line: 1 })).endsWith('# 文档\r\n'))
     assert.match(await recall({ line: 1604 }), /unavailable/)
     assert.match(await recall({ line: 2, lastLine: 1 }), /unavailable/)
-    assert.match(await recall({ line: 2, keyword: '文档' }), /unavailable/)
+    for (const args of [{ line: 0 }, { lastLine: 2 }, { line: 2, keyword: '文档' },
+      { line: 2, offset: 0 }, { line: 2, end: 20 }])
+      assert.match(await recall(args), /unavailable/)
     const search = await recall({ keyword: '最终答案' })
     assert.match(search, /最终答案 42/)
     const excerpt = await recall({ offset: markdown.indexOf('##'), end: markdown.indexOf('最终答案') })
