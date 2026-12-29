@@ -24,10 +24,11 @@ async function setup(t, limits) {
   const frames = () => readFileSync(binary + '.log', 'utf8').trim().split('\n').map(JSON.parse)
   const item = { id: crypto.randomUUID(), direct: true, enabled: true, phase: 'ready', nativeAccess: 'restricted' }
   const session = { id: 'current', header: { cwd } }
-  let childOwner
+  let childOwner, worktree
   const records = { catalog: new Map(), threads: new Map() }
   let adapter, route
   const bridge = await openAntigravity({
+    get: name => name === 'workingDirectory' ? { get: value => value === session ? worktree : undefined } : undefined,
     storageDomain: { open(spec) {
       assert.equal(spec.name, 'dsh_agent_plus_antigravity')
       return { close() {}, table: name => ({
@@ -55,7 +56,8 @@ async function setup(t, limits) {
     return Array.fromAsync(call.stream({ model: 'gemini-low', sessionId: session.id, signal,
       tools: [{ name: 'lookup' }, { name: 'write' }], messages: result ? [...messages, result] : messages }))
   }
-  return { run, frames, item, records, cwd, session, setChildOwner: value => { childOwner = value } }
+  return { run, frames, item, records, cwd, session, setChildOwner: value => { childOwner = value },
+    setWorktree: value => { worktree = value } }
 }
 
 test('agy defaults to a private sandbox with denied tools and binds only verified conversations', async t => {
@@ -249,4 +251,47 @@ test('Antigravity applies the configured generation deadline and allows ten seco
     assert.equal(args[args.indexOf('--print-timeout') + 1], seconds + 's')
     assert.ok(timers.includes((seconds + 10) * 1000))
   }
+})
+
+test('agy resumes its thread in the same directory and starts a new one when entering or leaving a worktree', async t => {
+  const { run, records, item, frames, cwd, setWorktree } = await setup(t)
+  const worktree = mkdtempSync(join(tmpdir(), 'test-agy-worktree-'))
+  t.after(() => rmSync(worktree, { recursive: true, force: true }))
+  const thread = () => [...records.threads.values()][0]
+  const last = () => frames().filter(f => f.args).at(-1)
+  const resumed = () => {
+    const { args } = last()
+    return args.includes('--conversation') ? args[args.indexOf('--conversation') + 1] : undefined
+  }
+  const workspace = () => JSON.parse(frames().at(-1).content).workspace
+
+  await run('first')
+  const original = thread().threadId
+  assert.equal(thread().cwd, cwd)
+  await run('same directory')
+  assert.equal(resumed(), original)
+
+  setWorktree(worktree)
+  await run('entered worktree')
+  const inWorktree = thread().threadId
+  assert.notEqual(inWorktree, original, 'a saved thread from another directory is not resumed')
+  assert.equal(resumed(), undefined)
+  assert.equal(thread().cwd, worktree)
+  assert.equal(workspace(), worktree)
+  await run('still in worktree')
+  assert.equal(resumed(), inWorktree)
+
+  setWorktree(undefined)
+  await run('left worktree')
+  assert.notEqual(thread().threadId, inWorktree)
+  assert.notEqual(thread().threadId, original, 'only the latest thread per conversation is kept')
+  assert.equal(resumed(), undefined)
+  assert.equal(thread().cwd, cwd)
+  assert.equal(records.threads.size, 1)
+
+  delete item.nativeAccess
+  setWorktree(worktree)
+  await run('full access worktree')
+  assert.equal(last().cwd, realpathSync(worktree), 'full access runs the CLI inside the worktree')
+  assert.equal(resumed(), undefined)
 })
