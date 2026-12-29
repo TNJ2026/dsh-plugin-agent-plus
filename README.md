@@ -137,7 +137,7 @@ The approvals panel shows 30 days of statistics for the current profile. The acc
 
 ### Search past conversations
 
-Ask “Can you find the backup plan we discussed earlier?” Personal Assistant can use DSH's `session_search` to find previous conversations in the same working directory and inspect the context around a match. The profile's local `session-search.sqlite` index opens on the first query. Results enter the chat as tool output, leaving the initial snapshot intact.
+Ask “Can you find the backup plan we discussed earlier?” Personal Assistant can use DSH's `session_search` to find previous conversations in the same working directory and inspect the context around a match. From DSH 0.4, DSH's own session search service maintains the index; earlier releases open the profile's local `session-search.sqlite` index on the first query. Results enter the chat as tool output, leaving the initial snapshot intact.
 
 ## Managed agents
 

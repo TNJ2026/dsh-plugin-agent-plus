@@ -1,3 +1,5 @@
+# Content search for DSH releases before 0.4. From 0.4 search moved to the
+# session-search-sqlite row and this setting no longer affects it.
 - id: session-query-sqlite
   config:
     openAt: first-search

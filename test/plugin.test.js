@@ -1032,11 +1032,13 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     const source = { id: 'native', title: 'Test', status: 'paused', updatedAt,
       target: { kind: 'new', create: { cwd: directory } }, timing: { kind: 'every', every_seconds: 600 } }
     const n = taskRows.length
+    const byId = { ...source, id: 'by-id', target: { kind: 'new_once', create: { workspaceId: workspace.id } } }
     taskRows.push(source, { ...source, id: 'other', target: { kind: 'new', create: { cwd: '/other' } } },
+      byId, { ...source, id: 'other-id', target: { kind: 'new', create: { workspaceId: 'elsewhere' } } },
       { ...source, id: 'taken', target: { kind: 'session', sessionId: b.sessionId } },
       { ...source, id: 'busy', executionActive: true }, { ...source, id: 'ended', status: 'ended' })
     const available = await request({ action: 'availableTasks', id: left.id })
-    assert.deepEqual(available.items.map(t => t.id), ['native'])
+    assert.deepEqual(available.items.map(t => t.id), ['native', 'by-id'])
     const bind = { action: 'bindTask', id: left.id, sessionId: auxiliary.sessionId, taskId: source.id,
       expectedUpdatedAt: updatedAt, kind: 'new', from: null }
     for (const patch of [{ sessionId: b.sessionId }, { expectedUpdatedAt: '2026-12-11T09:00:00.000Z' },

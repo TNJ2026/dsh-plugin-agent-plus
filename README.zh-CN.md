@@ -137,7 +137,7 @@ Memory、Soul、User 分别写入当前 profile 的 `personal-context/MEMORY.md`
 
 ### 查找历史聊天
 
-「个人助手」可以通过 DSH 自带的 `session_search` 搜索相同工作目录里的旧会话，并在需要时查阅命中的上下文。例如可以问「找一下我们以前聊过的备份方案」。首次查询才打开当前 profile 的本地 `session-search.sqlite` 索引。搜索结果随工具调用返回，当前会话的记忆快照仍然固定。
+「个人助手」可以通过 DSH 自带的 `session_search` 搜索相同工作目录里的旧会话，并在需要时查阅命中的上下文。例如可以问「找一下我们以前聊过的备份方案」。DSH 0.4 起由 DSH 自带的会话搜索服务建立索引；更早的版本在首次查询时才打开当前 profile 的本地 `session-search.sqlite` 索引。搜索结果随工具调用返回，当前会话的记忆快照仍然固定。
 
 ## 长期智能体
 
