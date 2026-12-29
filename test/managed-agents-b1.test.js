@@ -89,3 +89,18 @@ test('managed agent disable, archive and delete revoke every CLI backend after p
   assert.equal(managed.isDelegatedChild(child), true)
   assert.deepEqual(revoked, Array.from({ length: 3 }, () => ['codex', 'claude'].map(name => [name, owner.id])).flat())
 })
+
+test('model delegations recheck CLI policy at reservation and cannot gain full access later', async t => {
+  const { owner, managed, records, parent } = await setup(t)
+  const model = { provider: 'codex', model: 'gpt' }
+  const session = id => ({ id, header: { origin: 'subagent', parentSession: 'root', cwd: '/tmp' } })
+  records.set(owner.id, { ...owner, model, nativeAccess: 'full' })
+  await assert.rejects(managed.reserveDelegatedChild(owner.id, 'blocked', parent, false), { status: 403 })
+  assert.equal(managed.isDelegatedChild('blocked'), false)
+  records.set(owner.id, { ...owner, model, nativeAccess: 'restricted' })
+  await managed.reserveDelegatedChild(owner.id, 'auto', parent, false)
+  records.set(owner.id, { ...records.get(owner.id), nativeAccess: 'full' })
+  await managed.reserveDelegatedChild(owner.id, 'manual', parent, true)
+  assert.equal(managed.childOwner(session('auto')).nativeAccess, 'restricted')
+  assert.equal(managed.childOwner(session('manual')).nativeAccess, 'full')
+})
