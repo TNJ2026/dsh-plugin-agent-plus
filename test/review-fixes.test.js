@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { mkdir, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { openManagedAgents } from '../lib/managed-agents.js'
+import { approvedRecord, editedRecord } from '../lib/memory-records.js'
 import { openTextFiles } from '../lib/text-files.js'
 import { mount } from './kanban/harness.js'
 
@@ -13,7 +14,7 @@ function textFiles(t) {
   const dir = mkdtempSync(join(tmpdir(), 'review-fixes-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const empty = { get: () => '' }
-  return openTextFiles(dir, { memory: empty, soul: empty, user: empty })
+  return Object.assign(openTextFiles(dir, { memory: empty, soul: empty, user: empty }), { memoryPath: join(dir, 'personal-context') })
 }
 
 test('editing an entry on the settings page keeps its metadata', async t => {
@@ -130,5 +131,38 @@ test('editing plain memory and restoring its old text keeps distinct stable IDs'
   assert.notEqual(current.id, restored.id)
   assert.equal(restored.id, original.id)
   assert.equal(current.id, edited.id)
-  assert.equal(save('Prefer pnpm 11\n§\nPrefer pnpm')[0].id, edited.id)
+  const [plainEdit] = save('Prefer pnpm 11\n§\nPrefer pnpm')
+  assert.match(plainEdit.id, /^manual-/, 'a text edit to a plain entry keeps it plain')
+  assert.equal(plainEdit.source, undefined)
+})
+
+test('editing a plain entry in the raw memory file writes it back without a marker', t => {
+  const files = textFiles(t)
+  files.saveMemory([{ id: randomUUID(), content: 'Pinned', importance: 3 }], files.readMemory().revision)
+  const write = text => assert.equal(files.save('memory', 'Pinned\n§\n' + text, files.readField('memory').revision), true)
+  write('likes tea')
+  write('likes green tea')
+  const raw = readFileSync(join(files.memoryPath, 'MEMORY.md'), 'utf8')
+  assert.ok(raw.endsWith('\n§\nlikes green tea'), raw)
+  assert.equal(raw.match(/dsh-memory-record:/g).length, 1, 'only the marked record carries a marker')
+})
+
+test('giving a plain entry a new ID carries its recall history over', t => {
+  const files = textFiles(t)
+  const saveText = text => assert.equal(files.save('memory', text, files.readField('memory').revision), true)
+  saveText('Prefer pnpm\n§\nUse tabs')
+  const [pnpm, tabs] = files.readMemory().records
+  files.journal.recall([pnpm.id, pnpm.id, tabs.id])
+  const before = files.journal.recalls()
+
+  const edited = editedRecord('Prefer pnpm 10', pnpm)
+  assert.equal(files.saveMemory([edited, tabs], files.readMemory().revision), true)
+  assert.notEqual(edited.id, pnpm.id)
+  assert.deepEqual(files.journal.recalls().get(edited.id), before.get(pnpm.id))
+  assert.equal(files.journal.recalls().has(pnpm.id), false)
+
+  const approved = approvedRecord({ content: 'Use tabs, width 4' }, {}, tabs)
+  assert.equal(files.saveMemory([edited, approved], files.readMemory().revision), true)
+  assert.deepEqual(files.journal.recalls().get(approved.id), before.get(tabs.id))
+  assert.equal(files.journal.recalls().size, 2)
 })

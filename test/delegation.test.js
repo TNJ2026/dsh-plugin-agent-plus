@@ -406,6 +406,24 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
       delete managed.fullNativeAccess
     }
   })
+  await t.test('repeating a request key returns the existing request after the target gains full access', async () => {
+    const call = request_key => tools.get('agent_delegate').execute({ target_id: b.id, task: 'subtask', request_key },
+      { callId: crypto.randomUUID(), signal: new AbortController().signal, agent: { session: { id: chat.sessionId, header: {}, snapshotEvents: () => [] } } })
+    const key = crypto.randomUUID()
+    const first = JSON.parse(await call(key))
+    assert.ok(first.id)
+    const count = sends.length
+    managed.fullNativeAccess = id => id === b.id
+    try {
+      const again = JSON.parse(await call(key))
+      assert.equal(again.code, undefined)
+      assert.equal(again.id, first.id)
+      assert.equal(sends.length, count, 'reading the request starts nothing')
+      assert.equal(JSON.parse(await call(crypto.randomUUID())).code, 'DELEGATION_REQUIRES_USER')
+    } finally {
+      delete managed.fullNativeAccess
+    }
+  })
   const fromChat = await run(chat, b)
   assert.equal(children.get(fromChat.targetSessionId).userInitiated, false)
   assert.equal(fromChat.sourceName, '当前对话')
@@ -560,15 +578,18 @@ test('records unverifiable for more than seven days stop reconciling and settle'
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now })
   const stale = now - 8 * day
   const records = new Map([
-    delegationRecord('stale-status', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now }),
+    delegationRecord('stale-status', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now, uncertainSince: stale }),
     delegationRecord('stale-native', { createdAt: stale, status: 'unknown', native: true, targetSessionId: 'child',
-      checks: 7, nextCheckAt: now }),
+      checks: 7, nextCheckAt: now, uncertainSince: stale }),
     delegationRecord('stale-return', { createdAt: stale, status: 'completed', returnStatus: 'unknown',
-      checks: 7, nextCheckAt: now }),
-    delegationRecord('young', { createdAt: now - 6 * day, status: 'unknown', checks: 7, nextCheckAt: now }),
+      checks: 7, nextCheckAt: now, uncertainSince: stale }),
+    delegationRecord('young', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now, uncertainSince: now - 6 * day }),
+    delegationRecord('legacy', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now }),
     delegationRecord('fast-budget', { createdAt: stale, status: 'unknown', checks: 2, nextCheckAt: now }),
   ])
   const { ctx, managed, sends } = retentionHost(records)
+  const released = []
+  managed.releaseDelegatedChild = async (targetId, childId) => { released.push(childId) }
   const plugin = await openAgentDelegation(ctx, managed, () => true)
   t.after(() => plugin.close())
   plugin.start()
@@ -586,6 +607,7 @@ test('records unverifiable for more than seven days stop reconciling and settle'
   assert.equal(native.status, 'failed')
   assert.equal(native.endReason, 'unverified')
   assert.equal(native.returnStatus, undefined, 'native results return through the subagent runtime')
+  assert.ok(released.includes('child'), 'settling an unverified native record releases its child binding')
 
   const returned = records.get('stale-return')
   assert.equal(returned.status, 'completed')
@@ -593,14 +615,31 @@ test('records unverifiable for more than seven days stop reconciling and settle'
   assert.equal(returned.checks, undefined)
 
   const young = records.get('young')
-  assert.equal(young.status, 'unknown', 'a record younger than seven days keeps reconciling')
+  assert.equal(young.status, 'unknown', 'an old request unverifiable for under seven days keeps reconciling')
   assert.equal(young.checks, 8)
   assert.ok(young.nextCheckAt > now)
+
+  const legacy = records.get('legacy')
+  assert.equal(legacy.status, 'unknown', 'a legacy record without uncertainSince starts its clock now')
+  assert.equal(legacy.uncertainSince, now + 1000)
 
   const fast = records.get('fast-budget')
   assert.equal(fast.status, 'unknown', 'an old record still uses its fast retry budget first')
   assert.equal(fast.checks, 3)
   assert.equal(sends(), 0, 'settling an unverified record never resends the task')
+})
+
+test('retention counts from the last update, so a long request finished recently is kept', async t => {
+  const now = 200 * day
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now })
+  const records = new Map([
+    delegationRecord('finished-today', { createdAt: now - 91 * day, updatedAt: now - 1000, status: 'completed', returnStatus: 'delivered' }),
+    delegationRecord('finished-long-ago', { createdAt: now - 120 * day, updatedAt: now - 91 * day, status: 'completed', returnStatus: 'delivered' }),
+  ])
+  const { ctx, managed } = retentionHost(records)
+  const plugin = await openAgentDelegation(ctx, managed)
+  t.after(() => plugin.close())
+  assert.deepEqual([...records.keys()], ['finished-today'])
 })
 
 test('retention drops unique expired native requests without surviving child bindings', async t => {

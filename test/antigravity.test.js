@@ -253,11 +253,11 @@ test('Antigravity applies the configured generation deadline and allows ten seco
   }
 })
 
-test('agy resumes its thread in the same directory and starts a new one when entering or leaving a worktree', async t => {
+test('agy keeps a thread per directory, so leaving a worktree resumes the original thread', async t => {
   const { run, records, item, frames, cwd, setWorktree } = await setup(t)
   const worktree = mkdtempSync(join(tmpdir(), 'test-agy-worktree-'))
   t.after(() => rmSync(worktree, { recursive: true, force: true }))
-  const thread = () => [...records.threads.values()][0]
+  const threadIn = dir => [...records.threads.entries()].find(([, entry]) => entry.cwd === dir)
   const last = () => frames().filter(f => f.args).at(-1)
   const resumed = () => {
     const { args } = last()
@@ -266,28 +266,29 @@ test('agy resumes its thread in the same directory and starts a new one when ent
   const workspace = () => JSON.parse(frames().at(-1).content).workspace
 
   await run('first')
-  const original = thread().threadId
-  assert.equal(thread().cwd, cwd)
+  const [mainKey, { threadId: original }] = threadIn(cwd)
+  assert.ok(!mainKey.startsWith('cwd-'), 'the session directory keeps the original storage key')
   await run('same directory')
   assert.equal(resumed(), original)
 
   setWorktree(worktree)
   await run('entered worktree')
-  const inWorktree = thread().threadId
+  const inWorktree = threadIn(worktree)[1].threadId
   assert.notEqual(inWorktree, original, 'a saved thread from another directory is not resumed')
   assert.equal(resumed(), undefined)
-  assert.equal(thread().cwd, worktree)
   assert.equal(workspace(), worktree)
+  assert.equal(threadIn(cwd)[1].threadId, original, 'entering a worktree keeps the original thread')
   await run('still in worktree')
   assert.equal(resumed(), inWorktree)
 
   setWorktree(undefined)
   await run('left worktree')
-  assert.notEqual(thread().threadId, inWorktree)
-  assert.notEqual(thread().threadId, original, 'only the latest thread per conversation is kept')
-  assert.equal(resumed(), undefined)
-  assert.equal(thread().cwd, cwd)
-  assert.equal(records.threads.size, 1)
+  assert.equal(resumed(), original, 'leaving the worktree resumes the original thread')
+  assert.equal(records.threads.size, 2)
+
+  setWorktree(worktree)
+  await run('back in worktree')
+  assert.equal(resumed(), inWorktree)
 
   delete item.nativeAccess
   setWorktree(worktree)
