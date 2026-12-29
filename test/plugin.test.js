@@ -133,6 +133,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
   return {
     dir,
     toolAvailable: (name, agent) => tools.get(name)?.when?.({ agent }),
+    toolParameters: name => tools.get(name)?.parameters,
     hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
     runtime,
     recallContext: (current, signal) => recallContext.text({ agent: { session: current }, signal }),
@@ -1054,6 +1055,11 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   })
   agentA.session.recordUser('isolated-history-A')
   agentB.session.recordUser('isolated-history-B')
+  assert.deepEqual(host.toolParameters('agent_session_search'), { type: 'object', additionalProperties: false, required: ['query'],
+    properties: { query: { type: 'string', minLength: 1, maxLength: 240 }, sessionId: { type: 'string', minLength: 1, maxLength: 256 } } })
+  assert.deepEqual(host.toolParameters('agent_task_list').properties, {
+    limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER } })
+  assert.deepEqual(host.toolParameters('agent_task_view').required, ['id'])
   const history = await host.runTool(agents.get(auxiliary.sessionId).session, 'agent_session_search', { query: 'isolated-history' })
   assert.deepEqual(history.results.map(hit => hit.sessionId), [a.sessionId])
   assert.deepEqual((await host.runTool(agentA.session, 'agent_session_search', {
