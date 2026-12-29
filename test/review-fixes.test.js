@@ -61,13 +61,14 @@ test('model delegation recognises full-access CLI agents', async t => {
   assert.equal(managed.fullNativeAccess(randomUUID()), false)
 })
 
-test('skill denial parses JSON-string arguments and fails closed', async t => {
+test('skill denial reads parsed argument objects and fails closed on other shapes', async t => {
   const { managed } = await managedAgents(t)
   const owner = { deny: ['skill:secret'] }
   assert.equal(managed.toolDenied(owner, 'skill', { name: 'secret' }), true)
-  assert.equal(managed.toolDenied(owner, 'skill', '{"name":"secret"}'), true)
-  assert.equal(managed.toolDenied(owner, 'skill', '{"name":"other"}'), false)
-  assert.equal(managed.toolDenied(owner, 'skill', 'not json'), true)
+  assert.equal(managed.toolDenied(owner, 'skill', { name: 'other' }), false)
+  assert.equal(managed.toolDenied(owner, 'skill', '{"name":"other"}'), true, 'raw JSON is not the documented shape')
+  assert.equal(managed.toolDenied(owner, 'skill', null), true)
+  assert.equal(managed.toolDenied(owner, 'skill', [{ name: 'other' }]), true)
   assert.equal(managed.toolDenied(owner, 'skill', {}), true)
   assert.equal(managed.toolDenied(owner, 'skill'), false, 'tool-list filtering keeps the skill tool')
   assert.equal(managed.toolDenied({ deny: [] }, 'skill', 'not json'), false)
