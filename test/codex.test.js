@@ -322,6 +322,8 @@ test('Codex default full access retains dynamic tools and revocation rebuilds pr
   await bridge.connect()
   const worktree = join(binary, '..', 'task-worktree')
   workingDirectories.set('aux', worktree)
+  // Threads for a worktree are stored apart from the session directory's thread.
+  const auxThread = () => [...records.threads.values()].find(entry => entry.cwd === worktree)
   delete item.nativeAccess
   await bridge.run('aux', 'full auxiliary')
   const signal = AbortSignal.timeout(5000)
@@ -329,7 +331,7 @@ test('Codex default full access retains dynamic tools and revocation rebuilds pr
   const block = (await step()).at(-2).block
   assert.equal(block.name, 'write')
   const primary = records.threads.get('primary')
-  const aux = records.threads.get('aux')
+  const aux = auxThread()
   assert.equal(primary.nativeAccess, 'full')
   const full = frames().filter(frame => frame.method === 'thread/start')
   assert.ok(full.every(f => f.params.sandbox === 'danger-full-access' && f.params.config === undefined))
@@ -343,8 +345,8 @@ test('Codex default full access retains dynamic tools and revocation rebuilds pr
   await bridge.run('primary', 'restricted primary')
   await bridge.run('aux', 'restricted auxiliary')
   assert.notEqual(records.threads.get('primary').threadId, primary.threadId)
-  assert.notEqual(records.threads.get('aux').threadId, aux.threadId)
-  assert.equal(records.threads.get('aux').cwd, worktree)
+  assert.notEqual(auxThread().threadId, aux.threadId)
+  assert.equal(auxThread().cwd, worktree)
   assert.ok(frames().some(f => f.method === 'thread/start' && f.params.cwd === worktree && f.params.sandbox === 'read-only'))
   assert.ok(!frames().some(frame => frame.method === 'thread/resume'))
   assert.doesNotMatch(JSON.stringify(frames()), /old result/)

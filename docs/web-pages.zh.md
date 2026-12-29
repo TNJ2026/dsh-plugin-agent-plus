@@ -10,6 +10,15 @@
 
 分词表来自 [DeepSeek-V4-Flash tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/main/tokenizer.json)，以 gzip 保存于 lib/prompt-cache/deepseek-v4，附原 MIT 许可证。运行时无需下载。
 
+## 按行读取
+
+将示例中的 `…` 换成预览返回的 page 标识。行号从 1 开始，按保存的正文 `text` 计算。
+
+- 只读第 12 行：`{"page":"…","line":12}`。省略 `lastLine` 时，它默认等于 `line`。
+- 读取第 12 至 15 行（含第 15 行）：`{"page":"…","line":12,"lastLine":15}`。
+
+按行读取时必须提供 `line`，`lastLine` 不能小于 `line`。不能同时传入 `keyword`、`offset` 或 `end`。
+
 ## 关键词与范围
 
 用预览中的 page 标识调用同一个 `web_read`。输入 `{"page":"…","keyword":"release notes"}` 可在已保存的正文中按字面查找，忽略大小写。关键词限单行 128 个 UTF-16 单元。每次最多返回 8 条非重叠命中，Match 标记命中区间，Range 标记带上下文的摘录。出现 More matches 时保留关键词并传入提示中的 offset 和 end。

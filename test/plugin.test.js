@@ -132,6 +132,7 @@ async function mount(t, sessions = [], services = {}, savedSettings) {
       text: definition.text({ agent, signal, modelSelection }) }))
   return {
     dir,
+    toolParameters: name => tools.get(name).parameters,
     toolAvailable: (name, agent) => tools.get(name)?.when?.({ agent }),
     hasRoute: path => routes.has('/api/dsh-personal-context/' + path),
     runtime,
@@ -1032,11 +1033,13 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
     const source = { id: 'native', title: 'Test', status: 'paused', updatedAt,
       target: { kind: 'new', create: { cwd: directory } }, timing: { kind: 'every', every_seconds: 600 } }
     const n = taskRows.length
+    const byId = { ...source, id: 'by-id', target: { kind: 'new_once', create: { workspaceId: workspace.id } } }
     taskRows.push(source, { ...source, id: 'other', target: { kind: 'new', create: { cwd: '/other' } } },
+      byId, { ...source, id: 'other-id', target: { kind: 'new', create: { workspaceId: 'elsewhere' } } },
       { ...source, id: 'taken', target: { kind: 'session', sessionId: b.sessionId } },
       { ...source, id: 'busy', executionActive: true }, { ...source, id: 'ended', status: 'ended' })
     const available = await request({ action: 'availableTasks', id: left.id })
-    assert.deepEqual(available.items.map(t => t.id), ['native'])
+    assert.deepEqual(available.items.map(t => t.id), ['native', 'by-id'])
     const bind = { action: 'bindTask', id: left.id, sessionId: auxiliary.sessionId, taskId: source.id,
       expectedUpdatedAt: updatedAt, kind: 'new', from: null }
     for (const patch of [{ sessionId: b.sessionId }, { expectedUpdatedAt: '2026-12-11T09:00:00.000Z' },
@@ -1061,6 +1064,42 @@ test('managed agents reuse their fixed sessions and keep approved memory and sch
   })).results, [])
   const owned = await request({ action: 'createTask', id: right.id, sessionId: b.sessionId,
     title: 'Bound task', prompt: 'Run locally.', timing: { kind: 'after', after_seconds: 90 } })
+  await t.test('managed history publishes search bounds and rejects extra fields', async () => {
+    const schema = host.toolParameters('agent_session_search')
+    assert.deepEqual(schema.required, ['query'])
+    assert.equal(schema.additionalProperties, false)
+    assert.equal(schema.properties.query.minLength, 1)
+    assert.equal(schema.properties.query.maxLength, 240)
+    assert.match(schema.properties.query.description, /trim/i)
+    assert.deepEqual(schema.properties.sessionId, { type: 'string', minLength: 1, maxLength: 256 })
+    const search = args => host.runTool(agentA.session, 'agent_session_search', args)
+    const query = 'x'.repeat(240)
+    agentA.session.recordUser(query + 'x')
+    assert.equal((await search({ query: ' ' + query + ' ', sessionId: a.sessionId })).results.length, 1)
+    for (const args of [{ query: ' ' }, { query: query + 'x' }, { query, extra: true }])
+      assert.deepEqual(await search(args), { results: [] })
+  })
+  await t.test('managed task tools publish validation bounds and tolerate extra fields', async t => {
+    const list = host.toolParameters('agent_task_list')
+    const view = host.toolParameters('agent_task_view')
+    assert.deepEqual(list.required ?? [], [])
+    assert.deepEqual(list.properties.limit, { type: 'integer', minimum: 1, maximum: 100 })
+    assert.deepEqual(list.properties.offset, { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
+    assert.deepEqual(view.required, ['id'])
+    assert.deepEqual(view.properties.id, { type: 'string', minLength: 1, maxLength: 256 })
+    for (const schema of [list, view]) assert.notEqual(schema.additionalProperties, false)
+    const tasks = args => host.runTool(agentB.session, 'agent_task_list', args)
+    const task = id => host.runTool(agentB.session, 'agent_task_view', { id, extra: true })
+    assert.ok((await tasks({ limit: 100, offset: 0, extra: true })).items.some(item => item.id === owned.id))
+    for (const args of [{ limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 0.5 }])
+      assert.match((await tasks(args)).error, /unavailable/)
+    const lookup = t.mock.method(services.schedule, 'view')
+    assert.equal((await task(owned.id)).id, owned.id)
+    assert.deepEqual(lookup.mock.calls[0].arguments, [{ id: owned.id }])
+    await task('x'.repeat(256))
+    for (const id of ['', 'x'.repeat(257)]) assert.match((await task(id)).error, /unavailable/)
+    assert.equal(lookup.mock.callCount(), 2)
+  })
   taskRows.find(row => row.id === owned.id).runs = [
     { messageId: 'owned-run', targetSessionId: b.sessionId, execution: { detail: 'Result https://example.org/owned' } },
     { messageId: 'foreign-run', targetSessionId: a.sessionId, execution: { detail: 'Other agent result' } },

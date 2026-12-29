@@ -401,8 +401,9 @@ for (const legacy of [false, true]) test('client shows approvals and validation 
   assert.equal(view, null)
 })
 
-// DSH 0.2.3-alpha.4 moved the model catalog from remote.session to remote.models.
-for (const legacy of [false, true]) test('agent manager filters the catalog and keeps edits across detail sections' + (legacy ? ' (legacy catalog)' : ''), async t => {
+// DSH 0.2.3-alpha.4 moved the model catalog from remote.session to remote.models,
+// and DSH 0.4 names associated services with `:` (remote:models).
+for (const [legacy, separator] of [[false, ':'], [false, '.'], [true, '.']]) test('agent manager filters the catalog and keeps edits across detail sections' + (legacy ? ' (legacy catalog)' : separator === '.' ? ' (dotted service key)' : ''), async t => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = dom
   const { document } = window
@@ -431,7 +432,8 @@ for (const legacy of [false, true]) test('agent manager filters the catalog and 
       layout: { selectPanel: id => { selectedPanel = id } },
       inputTriggers: { registerSource: source => { provider = source; return () => { provider = null } } },
       get(name) {
-        return name === 'remote.models' ? !legacy && this.remote.models : name === 'remote.session' ? legacy && this.remote.session : undefined
+        return name === 'remote' + separator + 'models' ? !legacy && this.remote.models
+          : name === 'remote' + separator + 'session' ? legacy && this.remote.session : undefined
       },
       remote: (catalog => legacy ? { session: { modelCatalog: catalog } } : { models: { catalog } })(async () => ({ ok: true, value: {
         default: { provider: 'a', model: 'standard' }, failures: [{ name: 'Offline' }],

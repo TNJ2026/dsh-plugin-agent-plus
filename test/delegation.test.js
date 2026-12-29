@@ -182,8 +182,8 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   const agents = [a, b]
   const children = new Map()
   const managed = {
-    async reserveDelegatedChild(targetId, id, parent) {
-      children.set(id, { ...agents.find(agent => agent.id === targetId), sessionId: id, phase: 'ready', delegated: true, child: true, parent: parent.session.id })
+    async reserveDelegatedChild(targetId, id, parent, userInitiated) {
+      children.set(id, { userInitiated, ...agents.find(agent => agent.id === targetId), sessionId: id, phase: 'ready', delegated: true, child: true, parent: parent.session.id })
     },
     async releaseDelegatedChild(targetId, id) {
       if (children.get(id)?.id === targetId && !sends.some(spec => spec.childId === id)) children.delete(id)
@@ -259,7 +259,10 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   b.enabled = true
   assert.equal((await api({ ...task, sessionId: 'aux' })).code, 'DELEGATION_CHANGED')
   assert.equal(sends.length, 0)
+  managed.fullNativeAccess = id => id === b.id
   const result = await api({ ...task, targetSessionId: 'previous' })
+  delete managed.fullNativeAccess
+  assert.equal(children.get(result.targetSessionId).userInitiated, true)
   assert.equal(result.sourceSessionId, 'ordinary')
   assert.ok(result.sourceCommandId)
   assert.equal(result.userInitiated, true)
@@ -369,7 +372,60 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   b.enabled = false
   assert.equal((await run(chat, b)).code, 'DELEGATION_NOT_READY')
   b.enabled = true
+  await t.test('a permission change during history flush prevents model delegation', async () => {
+    const flush = services.sessions.flush
+    const count = sends.length
+    let full = false
+    managed.fullNativeAccess = id => id === b.id && full
+    services.sessions.flush = async () => { full = true; return true }
+    try {
+      assert.equal((await run(chat, b)).code, 'DELEGATION_REQUIRES_USER')
+      assert.equal(sends.length, count)
+      assert.equal((await listFor('ordinary')).targets.find(row => row.id === b.id).userMentionOnly, true)
+    } finally {
+      services.sessions.flush = flush
+      delete managed.fullNativeAccess
+    }
+  })
+  await t.test('permission changes after reservation release the child before activation', async () => {
+    const reserve = managed.reserveDelegatedChild
+    const count = sends.length
+    let reserved
+    managed.fullNativeAccess = () => Boolean(reserved)
+    managed.reserveDelegatedChild = async (...args) => {
+      await reserve(...args)
+      reserved = args[1]
+    }
+    try {
+      assert.equal((await run(chat, b)).code, 'DELEGATION_REQUIRES_USER')
+      assert.ok(reserved)
+      assert.equal(children.has(reserved), false)
+      assert.equal(sends.length, count)
+    } finally {
+      managed.reserveDelegatedChild = reserve
+      delete managed.fullNativeAccess
+    }
+  })
+  await t.test('repeating a request key returns the existing request after the target gains full access', async () => {
+    const call = request_key => tools.get('agent_delegate').execute({ target_id: b.id, task: 'subtask', request_key },
+      { callId: crypto.randomUUID(), signal: new AbortController().signal, agent: { session: { id: chat.sessionId, header: {}, snapshotEvents: () => [] } } })
+    const key = crypto.randomUUID()
+    const first = JSON.parse(await call(key))
+    assert.ok(first.id)
+    const count = sends.length
+    managed.fullNativeAccess = id => id === b.id
+    try {
+      const again = JSON.parse(await call(key))
+      assert.equal(again.code, undefined)
+      assert.equal(again.id, first.id)
+      assert.equal(sends.length, count, 'reading the request starts nothing')
+      assert.equal(JSON.parse(await call(crypto.randomUUID())).code, 'DELEGATION_REQUIRES_USER')
+    } finally {
+      delete managed.fullNativeAccess
+    }
+  })
   const fromChat = await run(chat, b)
+  assert.equal(children.get(fromChat.targetSessionId).userInitiated, false)
   assert.equal(fromChat.sourceName, '当前对话')
   const nested = await run(children.get(fromChat.targetSessionId), c)
   assert.equal(nested.targetId, c.id)
@@ -460,4 +516,144 @@ test('chat mentions and mutual delegation work by default, recheck bindings and 
   c.archived = true
   services.workspaceRegistry.archivedSessionIds.push('target')
   assert.deepEqual((await targets('aux')).targets.map(t => t.id), [b.id])
+})
+
+const day = 24 * 60 * 60 * 1000
+
+function retentionHost(records, events = []) {
+  let sends = 0
+  const services = {
+    sessions: { get: () => ({ snapshotEvents: () => events }), flush: async () => true },
+    sessionController: { async prompt() { sends++; throw new Error('unavailable') } },
+  }
+  const ctx = {
+    get: name => services[name], logger: { warn() {} },
+    storageDomain: { open: spec => ({ close() {}, table(name) {
+      const table = name === 'requests' ? records : new Map()
+      return { get: id => table.get(id), entries: () => table.entries(), delete: id => table.delete(id),
+        put: (id, value) => table.set(id, spec.tables[name].valueSchema.parse(value)) }
+    } }) },
+  }
+  const managed = { get: id => ({ id, name: id, enabled: true, phase: 'ready', sessionId: id }), bySession: () => undefined }
+  return { ctx, managed, sends: () => sends }
+}
+
+const retentionSource = crypto.randomUUID()
+const retentionTarget = crypto.randomUUID()
+
+function delegationRecord(id, fields) {
+  const sourceId = retentionSource
+  const targetId = retentionTarget
+  return [id, { id, replyId: 'reply-' + id, sourceId, targetId, sourceName: 'source', targetName: 'target',
+    sourceSessionId: sourceId, targetSessionId: targetId, task: 'demo', ...fields }]
+}
+
+test('startup drops settled delegations past 90 days but keeps lineage and unfinished returns', async t => {
+  const now = 200 * day
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now })
+  const old = now - 91 * day
+  const records = new Map([
+    delegationRecord('expired', { createdAt: old, status: 'completed', returnStatus: 'delivered' }),
+    delegationRecord('expired-failed', { createdAt: old, status: 'failed', returnStatus: 'unavailable' }),
+    delegationRecord('boundary', { createdAt: now - 90 * day, status: 'completed', returnStatus: 'delivered' }),
+    delegationRecord('recent', { createdAt: now - day, status: 'completed', returnStatus: 'delivered' }),
+    delegationRecord('return-pending', { createdAt: old, status: 'completed', returnStatus: 'pending' }),
+    delegationRecord('return-sending', { createdAt: old, status: 'completed', returnStatus: 'sending' }),
+    delegationRecord('active', { createdAt: old, status: 'running', messageId: 'running-message' }),
+    delegationRecord('native-older', { createdAt: old - day, status: 'completed', native: true, targetSessionId: 'child-a' }),
+    delegationRecord('native-newest', { createdAt: old, status: 'completed', native: true, targetSessionId: 'child-a' }),
+    delegationRecord('native-other', { createdAt: old - 2 * day, status: 'failed', native: true, targetSessionId: 'child-b' }),
+  ])
+  const { ctx, managed } = retentionHost(records)
+  managed.isDelegatedChild = id => ['child-a', 'child-b'].includes(id)
+  const plugin = await openAgentDelegation(ctx, managed)
+  t.after(() => plugin.close())
+  assert.deepEqual([...records.keys()].sort(), [
+    'active', 'boundary', 'native-newest', 'native-other', 'recent', 'return-pending', 'return-sending',
+  ])
+})
+
+test('records unverifiable for more than seven days stop reconciling and settle', async t => {
+  const now = 30 * day
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now })
+  const stale = now - 8 * day
+  const records = new Map([
+    delegationRecord('stale-status', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now, uncertainSince: stale }),
+    delegationRecord('stale-native', { createdAt: stale, status: 'unknown', native: true, targetSessionId: 'child',
+      checks: 7, nextCheckAt: now, uncertainSince: stale }),
+    delegationRecord('stale-return', { createdAt: stale, status: 'completed', returnStatus: 'unknown',
+      checks: 7, nextCheckAt: now, uncertainSince: stale }),
+    delegationRecord('young', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now, uncertainSince: now - 6 * day }),
+    delegationRecord('legacy', { createdAt: stale, status: 'unknown', checks: 7, nextCheckAt: now }),
+    delegationRecord('fast-budget', { createdAt: stale, status: 'unknown', checks: 2, nextCheckAt: now }),
+  ])
+  const { ctx, managed, sends } = retentionHost(records)
+  const released = []
+  managed.releaseDelegatedChild = async (targetId, childId) => { released.push(childId) }
+  const plugin = await openAgentDelegation(ctx, managed, () => true)
+  t.after(() => plugin.close())
+  plugin.start()
+  t.mock.timers.tick(1000)
+  for (let i = 0; i < 50; i++) await new Promise(resolve => setImmediate(resolve))
+
+  const status = records.get('stale-status')
+  assert.equal(status.status, 'failed')
+  assert.equal(status.endReason, 'unverified')
+  assert.equal(status.checks, undefined)
+  assert.equal(status.nextCheckAt, undefined)
+  assert.equal(status.returnStatus, 'unavailable', 'the failure receipt is attempted once, not left unknown')
+
+  const native = records.get('stale-native')
+  assert.equal(native.status, 'failed')
+  assert.equal(native.endReason, 'unverified')
+  assert.equal(native.returnStatus, undefined, 'native results return through the subagent runtime')
+  assert.ok(released.includes('child'), 'settling an unverified native record releases its child binding')
+
+  const returned = records.get('stale-return')
+  assert.equal(returned.status, 'completed')
+  assert.equal(returned.returnStatus, 'unavailable')
+  assert.equal(returned.checks, undefined)
+
+  const young = records.get('young')
+  assert.equal(young.status, 'unknown', 'an old request unverifiable for under seven days keeps reconciling')
+  assert.equal(young.checks, 8)
+  assert.ok(young.nextCheckAt > now)
+
+  const legacy = records.get('legacy')
+  assert.equal(legacy.status, 'unknown', 'a legacy record without uncertainSince starts its clock now')
+  assert.equal(legacy.uncertainSince, now + 1000)
+
+  const fast = records.get('fast-budget')
+  assert.equal(fast.status, 'unknown', 'an old record still uses its fast retry budget first')
+  assert.equal(fast.checks, 3)
+  assert.equal(sends(), 0, 'settling an unverified record never resends the task')
+})
+
+test('retention counts from the last update, so a long request finished recently is kept', async t => {
+  const now = 200 * day
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now })
+  const records = new Map([
+    delegationRecord('finished-today', { createdAt: now - 91 * day, updatedAt: now - 1000, status: 'completed', returnStatus: 'delivered' }),
+    delegationRecord('finished-long-ago', { createdAt: now - 120 * day, updatedAt: now - 91 * day, status: 'completed', returnStatus: 'delivered' }),
+  ])
+  const { ctx, managed } = retentionHost(records)
+  const plugin = await openAgentDelegation(ctx, managed)
+  t.after(() => plugin.close())
+  assert.deepEqual([...records.keys()], ['finished-today'])
+})
+
+test('retention drops unique expired native requests without surviving child bindings', async t => {
+  const old = Date.now() - 91 * day
+  const records = new Map(Array.from({ length: 100 }, (_, i) => delegationRecord('request-' + i, {
+    createdAt: old, status: 'completed', native: true, targetSessionId: 'child-' + i,
+  })))
+  const { ctx, managed } = retentionHost(records)
+  const bindings = new Set(['child-0', 'child-1'])
+  managed.isDelegatedChild = id => bindings.has(id)
+  managed.releaseDelegatedChild = async (_, id) => {
+    if (id === 'child-1') bindings.delete(id)
+  }
+  const plugin = await openAgentDelegation(ctx, managed)
+  t.after(() => plugin.close())
+  assert.deepEqual([...records.keys()], ['request-0'])
 })
